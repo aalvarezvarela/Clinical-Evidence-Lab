@@ -52,7 +52,7 @@ class PubMedAPIQuery:
             older_date = datetime.combine(older_date, datetime.min.time())
 
         if newer_date is None:
-            newer_date = datetime.now()
+            newer_date = datetime.now() - timedelta(days=1)
         elif isinstance(newer_date, str):
             newer_date = datetime.strptime(newer_date, "%Y/%m/%d")
         elif isinstance(newer_date, datetime) is False:

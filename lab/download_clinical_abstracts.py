@@ -38,7 +38,7 @@ def save_paper_group(group, date, out_root):
 
 
 pubmed_api = PubMedAPIQuery(data_folder=output_root)
-older_date = "2020/01/01"
+older_date = "2010/01/01"
 newer_date = None
 results = pubmed_api.query(older_date=older_date, newer_date=newer_date)
 
