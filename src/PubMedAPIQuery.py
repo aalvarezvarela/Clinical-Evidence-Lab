@@ -38,21 +38,25 @@ class PubMedAPIQuery:
 
         # return datetime.strptime(last_scraped_date, "%Y/%m/%d")
 
-    def query(self, older_date=None, newer_date=None, max_results=-1,):
-
+    def query(
+        self,
+        older_date=None,
+        newer_date=None,
+        max_results=-1,
+    ):
         # 1. Normalise the input dates to datetime objects (YYYY/MM/DD)
         if older_date is None:
             older_date = self.get_last_scraped_date()
 
         if isinstance(older_date, str):
             older_date = datetime.strptime(older_date, "%Y/%m/%d")
-        
+
         elif isinstance(older_date, datetime) is False:
             # convert a bare date object, if one is passed
             older_date = datetime.combine(older_date, datetime.min.time())
 
         if newer_date is None:
-            newer_date = datetime.now() - timedelta(days=1)
+            newer_date = datetime.now() - timedelta(days=2)
         elif isinstance(newer_date, str):
             newer_date = datetime.strptime(newer_date, "%Y/%m/%d")
         elif isinstance(newer_date, datetime) is False:
