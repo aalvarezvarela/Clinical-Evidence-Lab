@@ -14,9 +14,10 @@ INPUT_FILES = glob.glob(f"{input_folder}/*.jsonl")
 
 
 OUTPUT_DIR = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/embeddings"
-BATCH_SIZE = 164
+BATCH_SIZE = 16
 MODEL_NAME = "NeuML/pubmedbert-base-embeddings"
 MODEL_NAME = "intfloat/e5-base-v2"
+MODEL_NAME = "Alibaba-NLP/gte-large-en-v1.5"
 
 # ---- CORE FUNCTIONS ----
 def read_jsonl(path: Path) -> Iterable[Dict]:
@@ -105,8 +106,11 @@ def process_file(inp: Path, out: Path, model, batch_size: int):
 
 # ---- MAIN ----
 if __name__ == "__main__":
+    import time
+    start = time.time()
+    
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = SentenceTransformer(MODEL_NAME, device=device)
+    model = SentenceTransformer(MODEL_NAME, device=device, trust_remote_code=True)
 
     out_dir = Path(OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -117,4 +121,15 @@ if __name__ == "__main__":
         outfile = out_dir / f"{inp.stem}_embeddings.jsonl"
         process_file(inp, outfile, model, BATCH_SIZE)
         print(f"✓ Finished processing {inp.name}\n")
-        
+    print('------')
+    end = time.time()
+    #print time in hours
+    
+    print(f"Total time taken: {(end - start) / 3600:.2f} hours")
+    print(f"✓ All files processed and embeddings saved to {OUTPUT_DIR}")
+    print(f"✓ Model used: {MODEL_NAME}")
+    print(f"✓ Batch size: {BATCH_SIZE}")
+    print(f"✓ Input files: {len(INPUT_FILES)}")
+    print(f"✓ Output directory: {OUTPUT_DIR}")
+    print(f"✓ Device used: {device}")
+    print('------')
