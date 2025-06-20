@@ -14,10 +14,12 @@ INPUT_FILES = glob.glob(f"{input_folder}/*.jsonl")
 
 
 OUTPUT_DIR = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/embeddings"
-BATCH_SIZE = 16
+BATCH_SIZE = 32
 MODEL_NAME = "NeuML/pubmedbert-base-embeddings"
 MODEL_NAME = "intfloat/e5-base-v2"
 MODEL_NAME = "Alibaba-NLP/gte-large-en-v1.5"
+MODEL_NAME = "abhinand/MedEmbed-large-v0.1"
+# MODEL_NAME = "BAAI/bge-large-en-v1.5"
 
 # ---- CORE FUNCTIONS ----
 def read_jsonl(path: Path) -> Iterable[Dict]:
