@@ -18,5 +18,7 @@ if __name__ == "__main__":
     # Download GTE-large-en-v1.5 (via transformers)
     download_sentence_transformer_model("Alibaba-NLP/gte-large-en-v1.5")
     
+    download_sentence_transformer_model("BAAI/bge-large-en-v1.5")
+    
     
     
