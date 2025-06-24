@@ -195,3 +195,5 @@ cython_debug/
 
 .vscode
 data/*
+chroma_db/*
+lab/vectorial_db/chroma_db/*
