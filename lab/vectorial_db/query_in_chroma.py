@@ -2,7 +2,7 @@ import chromadb
 from sentence_transformers import SentenceTransformer
 
 # ─── Query & runtime parameters ────────────────────────────────────────────────
-QUERY = "Use of trastuzumab-emtansine (T-DM1) as an alternative to trastuzumab in HER2-positive breast cancer latinoamerican patients"  # your query here
+QUERY = "Use of trastuzumab-emtansine (T-DM1) as an alternative to Pertuzumab in HER2-positive breast cancer Bolivian patients"  # your query here
 TOP_K = 5  # how many results per model
 DB_PATH = "chroma_db"  # path to your persistent DB
 
@@ -35,8 +35,12 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
         # device will auto-select GPU if available
     )
 
+    if "e5" in hf_name:
+        input_text = f"query: {QUERY}"
+    else:
+        input_text = QUERY
     # 3. Embed query (unit-norm thanks to normalize_embeddings=True)
-    query_vec = model.encode(QUERY, normalize_embeddings=True)
+    query_vec = model.encode(input_text, normalize_embeddings=True)
 
     # 4. Similarity search in Chroma
     res = collection.query(
