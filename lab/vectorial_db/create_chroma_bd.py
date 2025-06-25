@@ -16,8 +16,8 @@ model_collections = {
 }
 
 # Directory containing embedding files
-embeddings_dir = "/home/adrian_alvarez/Projects/Watson-Holmes-Lab/data/embeddings/embeddings/"
-filtered_dir = "/home/adrian_alvarez/Projects/Watson-Holmes-Lab/data/filtered/"
+embeddings_dir = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/embeddings/"
+filtered_dir = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/selected_abstracts/"
 
 # 1. Delete collections if they already exist
 for collection_name in model_collections.values():
@@ -76,6 +76,8 @@ for filename in os.listdir(embeddings_dir):
     with open(filtered_metadata_jsonl) as f:
         for line in f:
             entry = json.loads(line)
+            print(entry.keys())
+            
             doi = entry.get("doi") # Ensure DOI is clean
             if doi:
                 doi = doi.split(("\n"))[0].strip()
@@ -84,7 +86,8 @@ for filename in os.listdir(embeddings_dir):
                     "date": entry.get("publication_date"),
                     "abstract": entry.get("abstract"),
                     "title": entry.get("title"),
-                    "mesh" : extract_descriptor_names(entry.get('mesh_terms'))
+                    "mesh" : extract_descriptor_names(entry.get('mesh_terms')),
+                    'publication_type': ", ".join(entry.get('publication_types', []).values()),
                 }
 
     with open(path_to_json) as f_count:
