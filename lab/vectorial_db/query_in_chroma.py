@@ -2,7 +2,7 @@ import chromadb
 from sentence_transformers import SentenceTransformer
 
 # ─── Query & runtime parameters ────────────────────────────────────────────────
-QUERY = "checkpoint inhibitors in melanoma"  # <─ change me in VSCode
+QUERY = "Use of trastuzumab-emtansine (T-DM1) as an alternative to trastuzumab in HER2-positive breast cancer latinoamerican patients"  # your query here
 TOP_K = 5  # how many results per model
 DB_PATH = "chroma_db"  # path to your persistent DB
 

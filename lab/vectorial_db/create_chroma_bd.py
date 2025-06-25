@@ -76,8 +76,9 @@ for filename in os.listdir(embeddings_dir):
     with open(filtered_metadata_jsonl) as f:
         for line in f:
             entry = json.loads(line)
-            doi = entry.get("doi")
+            doi = entry.get("doi") # Ensure DOI is clean
             if doi:
+                doi = doi.split(("\n"))[0].strip()
                 doi_to_metadata[doi] = {
                     "doi": doi,
                     "date": entry.get("publication_date"),
@@ -93,9 +94,15 @@ for filename in os.listdir(embeddings_dir):
     with open(path_to_json) as f:
         for line in tqdm(f, total=num_lines, desc=f"{filename} ({year})"):
             entry = json.loads(line)
-            doi = entry["doi"]
+            doi = entry.get("doi")
+            if not doi:
+                continue
+            doi = doi.split(("\n"))[0].strip()
             metadata = doi_to_metadata.get(doi, {"doi": doi})
             metadata = flatten_metadata(metadata)
+            if 'abstract' not in metadata or not metadata['abstract']:
+                print(f"Skipping DOI {doi} due to missing abstract.")
+                continue
             for model_name in model_collections.keys():
                 if model_name in entry:
                     collection = collections[model_name]
