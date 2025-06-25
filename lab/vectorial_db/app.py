@@ -1,7 +1,10 @@
 import streamlit as st
 import chromadb
 from sentence_transformers import SentenceTransformer
+import torch
+import gc
 
+device = 'cpu'
 
 # --- CONFIGURABLE PASSWORD ---
 PASSWORD = "Watson Holmes"  
@@ -70,7 +73,7 @@ st.title("🔍 Semantic Search Model Comparator")
 st.markdown("#### Enter your search query *")
 query = st.text_area(
     "Query (required)",
-    value="Use of trastuzumab-emtansine (T-DM1) as an alternative to Pertuzumab in HER2-positive breast cancer Bolivian patients",
+    value="Use of trastuzumab-emtansine (T-DM1) as an alternative to Pertuzumab in HER2-positive breast cancer patients",
     height=100,
     key="query_input",
     help="Type your biomedical or scientific query here."
@@ -121,9 +124,16 @@ for idx, hf_name in enumerate(selected_models):
             continue
 
         try:
+                
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
+                gc.collect()
+            
             model = SentenceTransformer(
                 hf_name,
                 trust_remote_code=True,
+                device = device
             )
         except Exception as e:
             st.error(f"Could not load embedding model '{hf_name}': {e}")
@@ -136,7 +146,12 @@ for idx, hf_name in enumerate(selected_models):
             input_text = query
 
         try:
-            query_vec = model.encode(input_text, normalize_embeddings=True)
+            query_vec = model.encode(input_text, normalize_embeddings=True, device = device)
+            del model
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
+                gc.collect()
         except Exception as e:
             st.error(f"Failed to embed query: {e}")
             continue
@@ -154,12 +169,18 @@ for idx, hf_name in enumerate(selected_models):
         for rank, (meta, dist) in enumerate(zip(res["metadatas"][0], res["distances"][0]), start=1):
             title = meta.get("title", "<no title>")
             date = meta.get("date", "<no date>")
+            publication_type = meta.get("publication_type", "<no publication_type>")
+
             abstract = meta.get("abstract", "<no abstract>")
             st.markdown(
                 f"**{rank}. {title}**  \n"
-                f"<span style='font-size:0.9em;'>🗓️ {date} &nbsp;&nbsp;|&nbsp; Cosine distance: <b>{dist:.4f}</b></span>",
+                f"<span style='font-size:0.9em;'>"
+                f"🗓️ {date} &nbsp;&nbsp;|&nbsp; "
+                f"**Type:** {publication_type} &nbsp;&nbsp;|&nbsp; "
+                f"Cosine distance: <b>{dist:.4f}</b></span>",
                 unsafe_allow_html=True,
             )
             with st.expander("Show abstract"):
                 st.write(abstract)
             st.markdown("---")
+        

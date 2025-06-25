@@ -1,6 +1,7 @@
 import chromadb
 from sentence_transformers import SentenceTransformer
-
+import torch
+import gc
 # ─── Query & runtime parameters ────────────────────────────────────────────────
 QUERY = "Use of trastuzumab-emtansine (T-DM1) as an alternative to Pertuzumab in HER2-positive breast cancer Bolivian patients"  # your query here
 TOP_K = 5  # how many results per model
@@ -27,7 +28,11 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
 
     # 1. Load collection (assumes it exists)
     collection = client.get_collection(coll_name)
-
+    
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+        gc.collect()
     # 2. Load embedding model through SentenceTransformers
     model = SentenceTransformer(
         hf_name,

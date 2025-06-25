@@ -75,9 +75,7 @@ for filename in os.listdir(embeddings_dir):
     doi_to_metadata = {}
     with open(filtered_metadata_jsonl) as f:
         for line in f:
-            entry = json.loads(line)
-            print(entry.keys())
-            
+            entry = json.loads(line)          
             doi = entry.get("doi") # Ensure DOI is clean
             if doi:
                 doi = doi.split(("\n"))[0].strip()
