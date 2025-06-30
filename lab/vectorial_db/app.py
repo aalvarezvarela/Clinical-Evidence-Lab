@@ -32,24 +32,24 @@ password_gate()  # Call the password check first
 DB_PATH = "chroma_db"
 
 MODEL_COLLECTIONS = {
+    "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
+    "abhinand/MedEmbed-large-v0.1": "medembed_large",
     "NeuML/pubmedbert-base-embeddings": "pubmedbert",
     "intfloat/e5-base-v2": "e5_base_v2",
     "Alibaba-NLP/gte-large-en-v1.5": "gte_large_en",
-    "abhinand/MedEmbed-large-v0.1": "medembed_large",
     "BAAI/bge-large-en-v1.5": "bge_large_en",
-    "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
+
 }
 
 # --- Custom labels for clarity (optional, you can edit or expand this) ---
 MODEL_LABELS = {
+    "Qwen/Qwen3-Embedding-0.6B": "Qwen3-Embedding-0.6B (general, 1024d)",
+    "abhinand/MedEmbed-large-v0.1": "MedEmbed-large (biomedical, 1024d)",
     "NeuML/pubmedbert-base-embeddings": "PubMedBERT (biomedical, 768d)",
     "intfloat/e5-base-v2": "E5-base-v2 (general-purpose, 768d)",
     "Alibaba-NLP/gte-large-en-v1.5": "GTE-large-en-v1.5 (general, 1024d)",
-    "abhinand/MedEmbed-large-v0.1": "MedEmbed-large (biomedical, 1024d)",
     "BAAI/bge-large-en-v1.5": "BGE-large-en-v1.5 (general, 1024d)",
-    "Qwen/Qwen3-Embedding-0.6B": "Qwen3-Embedding-0.6B (general, 1024d)"
 }
-
 
 # --- Enlarge multiselect width with CSS ---
 st.markdown("""
@@ -73,7 +73,7 @@ st.title("🔍 Semantic Search Model Comparator")
 st.markdown("#### Enter your search query *")
 query = st.text_area(
     "Query (required)",
-    value="Use of trastuzumab-emtansine (T-DM1) as an alternative to Pertuzumab in HER2-positive breast cancer patients",
+    value="Use of chlorthalidone as an alternative to hydrochlorothiazide in the management of hypertension in adult patients with concern for hydrochlorothiazide-induced hypokalemia",
     height=100,
     key="query_input",
     help="Type your biomedical or scientific query here."
@@ -96,7 +96,7 @@ selected_models = st.multiselect(
 st.sidebar.header("Options")
 top_k = st.sidebar.slider(
     "Number of top results (Top K):",
-    min_value=1, max_value=50, value=10,
+    min_value=1, max_value=50, value=15,
 )
 
 run_search = st.button("Run Search", disabled=not (query.strip() and selected_models))
