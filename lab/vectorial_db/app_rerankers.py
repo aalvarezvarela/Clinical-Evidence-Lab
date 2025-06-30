@@ -61,7 +61,7 @@ def rerank_cross_encoder(query, passages, tokenizer, model):
     pairs = [(query, passage) for passage in passages]
     max_len = getattr(tokenizer, "model_max_length", 512)
     if max_len is None or max_len > 1e5: 
-        max_len = 1024
+        max_len = 512
     encodings = tokenizer.batch_encode_plus(
         pairs,
         padding=True,
@@ -99,7 +99,7 @@ st.title("🔍 Embedding & Reranker Comparator")
 
 query = st.text_area(
     "Enter your query:",
-    "Use of trastuzumab-emtansine (T-DM1) instead of Pertuzumab in HER2-positive breast cancer Bolivian patients"
+    "Use of chlorthalidone as an alternative to hydrochlorothiazide in the management of hypertension in adult patients with concern for hydrochlorothiazide-induced hypokalemia"
 )
 
 col1, col2 = st.columns(2)
@@ -115,6 +115,7 @@ with col2:
 top_k = st.sidebar.slider("Retrieve top K (before reranking):", 5, 50, 30)
 top_n = st.sidebar.slider("Show top N (after reranking):", 5, 20, 6)
 
+
 if st.button("Run"):
     client = chromadb.PersistentClient(DB_PATH)
     collection = client.get_collection(MODEL_COLLECTIONS[embed_model_choice])
@@ -127,72 +128,71 @@ if st.button("Run"):
         [query_vec.tolist()], n_results=top_k, include=["metadatas", "distances"]
     )
     metadatas = results["metadatas"][0]
+    distances = results["distances"][0]
 
-    st.header("🗂️ Results **before** reranking")
-    for rank, (meta, dist) in enumerate(zip(metadatas, results["distances"][0]), 1):
-        title = meta.get("title", "<no title>")
-        date = meta.get("date", "<no date>")
-        publication_type = meta.get("publication_type", "<no publication_type>")
+    # Prepare pre-ranked results (cosine)
+    baseline_results = list(zip(distances, metadatas))[:top_n]
 
-        abstract = meta.get("abstract", "<no abstract>")
-        st.markdown(
-            f"**{rank}. {title}**  \n"
-            f"<span style='font-size:0.9em;'>"
-            f"🗓️ {date} &nbsp;&nbsp;|&nbsp; "
-            f"**Type:** {publication_type} &nbsp;&nbsp;|&nbsp; "
-            f"Cosine distance: <b>{dist:.4f}</b></span>",
-            unsafe_allow_html=True,
+    # Precompute reranker results
+    reranked_data = []
+    for reranker_choice in reranker_choices:
+        tokenizer, reranker_model = load_reranker(reranker_choice)
+        avg_scores, title_scores, abstract_scores = rerank_avg_title_abstract(
+            query, metadatas, tokenizer, reranker_model
         )
-        with st.expander("Show abstract"):
-            st.write(abstract)
-        st.markdown("---")
-        if rank >= top_n:
-            break
+        sorted_results = sorted(
+            zip(avg_scores, title_scores, abstract_scores, metadatas),
+            key=lambda x: -x[0]
+        )[:top_n]
+        reranked_data.append(sorted_results)
 
-    st.divider()
+    # Create columns: first is baseline, then one per reranker
+    cols = st.columns(1 + len(reranker_choices))
 
-    if reranker_choices:
-        st.header("🔄 Reranked Results (Side by Side)")
-
-        cols = st.columns(len(reranker_choices))
-        reranked_data = []
-
-        # Precompute all reranked results first, so each reranker column is aligned by rank
-        for reranker_choice in reranker_choices:
-            tokenizer, reranker_model = load_reranker(reranker_choice)
-            avg_scores, title_scores, abstract_scores = rerank_avg_title_abstract(
-                query, metadatas, tokenizer, reranker_model
+    # Baseline (preranked/cosine) column
+    with cols[0]:
+        st.markdown(f"#### Baseline (Cosine Distance)")
+        for rank, (dist, meta) in enumerate(baseline_results, 1):
+            title = meta.get("title", "<No Title>")
+            date = meta.get("date", "<no date>")
+            publication_type = meta.get("publication_type", "<no publication_type>")
+            abstract = meta.get("abstract", "<no abstract>")
+            st.markdown(
+                f"**{rank}. {title}**  \n"
+                f"<span style='font-size:0.9em;'>"
+                f"🗓️ {date} &nbsp;&nbsp;|&nbsp; "
+                f"Type: {publication_type} &nbsp;&nbsp;|&nbsp; "
+                f"Cosine distance: <b>{dist:.4f}</b>"
+                f"</span>",
+                unsafe_allow_html=True
             )
+            with st.expander("Show Abstract"):
+                st.markdown(abstract)
+            st.markdown("---")
 
-            sorted_results = sorted(
-                zip(avg_scores, title_scores, abstract_scores, metadatas),
-                key=lambda x: -x[0]
-            )[:top_n]
-            reranked_data.append(sorted_results)
+    # Reranker columns
+    for col, reranker_choice, results in zip(cols[1:], reranker_choices, reranked_data):
+        with col:
+            st.markdown(f"#### {reranker_choice}")
+            for rank, (avg, title_score, abstract_score, meta) in enumerate(results, 1):
+                title = meta.get('title', '<No Title>')
+                date = meta.get("date", "<no date>")
+                publication_type = meta.get('publication_type', 'N/A')
+                abstract = meta.get("abstract", "No abstract available")
 
-        for col, reranker_choice, results in zip(cols, reranker_choices, reranked_data):
-            with col:
-                st.markdown(f"#### {reranker_choice}")
-                for rank, (avg, title_score, abstract_score, meta) in enumerate(results, 1):
-                    title = meta.get('title', '<No Title>')
-                    date = meta.get("date", "<no date>")
-
-                    publication_type = meta.get('publication_type', 'N/A')
-                    abstract = meta.get("abstract", "No abstract available")
-
-                    st.markdown(
-                        f"**{rank}. {title}**  \n"
-                        f"<span style='font-size:0.9em;'>"
-                        f"🗓️ {date} &nbsp;&nbsp;|&nbsp; "
-                        f"Avg Score: <b>{avg:.4f}</b> &nbsp;&nbsp;|&nbsp; "
-                        f"Title: {title_score:.4f} &nbsp;&nbsp;|&nbsp; "
-                        f"Abstract: {abstract_score:.4f} &nbsp;&nbsp;|&nbsp; "
-                        f"Type: {publication_type}"
-                        f"</span>",
-                        unsafe_allow_html=True
-                    )
-                    with st.expander("Show Abstract"):
-                        st.markdown(abstract)
-                    st.markdown("---")
+                st.markdown(
+                    f"**{rank}. {title}**  \n"
+                    f"<span style='font-size:0.9em;'>"
+                    f"🗓️ {date} &nbsp;&nbsp;|&nbsp; "
+                    f"Avg Score: <b>{avg:.4f}</b> &nbsp;&nbsp;|&nbsp; "
+                    f"Title: {title_score:.4f} &nbsp;&nbsp;|&nbsp; "
+                    f"Abstract: {abstract_score:.4f} &nbsp;&nbsp;|&nbsp; "
+                    f"Type: {publication_type}"
+                    f"</span>",
+                    unsafe_allow_html=True
+                )
+                with st.expander("Show Abstract"):
+                    st.markdown(abstract)
+                st.markdown("---")
 
     gc.collect()
