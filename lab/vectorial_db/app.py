@@ -152,6 +152,7 @@ for idx, hf_name in enumerate(selected_models):
                 torch.cuda.empty_cache()
                 torch.cuda.ipc_collect()
                 gc.collect()
+        
         except Exception as e:
             st.error(f"Failed to embed query: {e}")
             continue

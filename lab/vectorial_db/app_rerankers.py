@@ -43,6 +43,7 @@ MODEL_COLLECTIONS = {
 
 RERANKER_MODELS = [
     "ncbi/MedCPT-Cross-Encoder",
+    "cross-encoder/nli-deberta-v3-large",
     "BAAI/bge-reranker-large",
     "BAAI/bge-reranker-v2-gemma",
     
@@ -59,7 +60,7 @@ def load_reranker(model_name):
 
 def rerank_cross_encoder(query, passages, tokenizer, model):
     pairs = [(query, passage) for passage in passages]
-    max_len = getattr(tokenizer, "model_max_length", 512)
+    max_len = getattr(tokenizer, "model_max_length", None)
     if max_len is None or max_len > 1e5: 
         max_len = 512
     encodings = tokenizer.batch_encode_plus(
@@ -133,23 +134,10 @@ if st.button("Run"):
     # Prepare pre-ranked results (cosine)
     baseline_results = list(zip(distances, metadatas))[:top_n]
 
-    # Precompute reranker results
-    reranked_data = []
-    for reranker_choice in reranker_choices:
-        tokenizer, reranker_model = load_reranker(reranker_choice)
-        avg_scores, title_scores, abstract_scores = rerank_avg_title_abstract(
-            query, metadatas, tokenizer, reranker_model
-        )
-        sorted_results = sorted(
-            zip(avg_scores, title_scores, abstract_scores, metadatas),
-            key=lambda x: -x[0]
-        )[:top_n]
-        reranked_data.append(sorted_results)
-
     # Create columns: first is baseline, then one per reranker
     cols = st.columns(1 + len(reranker_choices))
 
-    # Baseline (preranked/cosine) column
+    # Print baseline immediately in first column
     with cols[0]:
         st.markdown(f"#### Baseline (Cosine Distance)")
         for rank, (dist, meta) in enumerate(baseline_results, 1):
@@ -170,16 +158,25 @@ if st.button("Run"):
                 st.markdown(abstract)
             st.markdown("---")
 
-    # Reranker columns
-    for col, reranker_choice, results in zip(cols[1:], reranker_choices, reranked_data):
-        with col:
+    # For each reranker, compute and print immediately in its own column
+    for idx, reranker_choice in enumerate(reranker_choices):
+        with cols[1 + idx]:
+            st.info(f"Running reranker: {reranker_choice}")
+            tokenizer, reranker_model = load_reranker(reranker_choice)
+            avg_scores, title_scores, abstract_scores = rerank_avg_title_abstract(
+                query, metadatas, tokenizer, reranker_model
+            )
+            sorted_results = sorted(
+                zip(avg_scores, title_scores, abstract_scores, metadatas),
+                key=lambda x: -x[0]
+            )[:top_n]
+            st.success(f"{reranker_choice} done.")
             st.markdown(f"#### {reranker_choice}")
-            for rank, (avg, title_score, abstract_score, meta) in enumerate(results, 1):
+            for rank, (avg, title_score, abstract_score, meta) in enumerate(sorted_results, 1):
                 title = meta.get('title', '<No Title>')
                 date = meta.get("date", "<no date>")
                 publication_type = meta.get('publication_type', 'N/A')
                 abstract = meta.get("abstract", "No abstract available")
-
                 st.markdown(
                     f"**{rank}. {title}**  \n"
                     f"<span style='font-size:0.9em;'>"
@@ -194,5 +191,6 @@ if st.button("Run"):
                 with st.expander("Show Abstract"):
                     st.markdown(abstract)
                 st.markdown("---")
+
 
     gc.collect()

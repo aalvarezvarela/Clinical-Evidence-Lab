@@ -8,9 +8,16 @@ import numpy as np
 import time
 # ─── Query & runtime parameters ────────────────────────────────────────────────
 QUERY = "Use of trastuzumab-emtansine (T-DM1) instead of Pertuzumab in HER2-positive breast cancer Bolivian patients"
-TOP_K = 50
+TOP_K = 5
 TOP_N = 10
 DB_PATH = "chroma_db"
+
+# ─── Force device selection ────────────────────────────────────────────────────
+USE_CPU = True  # ← ← ← Set this to False to use GPU if available
+
+DEVICE = "cpu" if USE_CPU else ("cuda" if torch.cuda.is_available() else "cpu")
+print(f"Running on device: {DEVICE}")
+
 
 MODEL_COLLECTIONS = {
     # "NeuML/pubmedbert-base-embeddings": "pubmedbert",
@@ -31,7 +38,7 @@ def load_reranker(model_name):
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     model = AutoModelForSequenceClassification.from_pretrained(model_name, trust_remote_code=True)
     model.eval()
-    model.to("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(DEVICE)
     return tokenizer, model
 
 
@@ -87,7 +94,7 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
         gc.collect()
-    model = SentenceTransformer(hf_name, trust_remote_code=True)
+    model = SentenceTransformer(hf_name, trust_remote_code=True, device=DEVICE)
     input_text = f"query: {QUERY}" if "e5" in hf_name else QUERY
     query_vec = model.encode(input_text, normalize_embeddings=True)
     res = collection.query(
