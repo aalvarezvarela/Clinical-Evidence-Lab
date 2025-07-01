@@ -139,6 +139,8 @@ if st.button("Run"):
 
     # Print baseline immediately in first column
     with cols[0]:
+        st.info(f"Baseline results for query: {query}")
+        
         st.markdown(f"#### Baseline (Cosine Distance)")
         for rank, (dist, meta) in enumerate(baseline_results, 1):
             title = meta.get("title", "<No Title>")
@@ -157,6 +159,7 @@ if st.button("Run"):
             with st.expander("Show Abstract"):
                 st.markdown(abstract)
             st.markdown("---")
+        st.success("Query encoding and initial retrieval done.")
 
     # For each reranker, compute and print immediately in its own column
     for idx, reranker_choice in enumerate(reranker_choices):

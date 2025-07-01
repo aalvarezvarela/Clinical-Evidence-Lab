@@ -29,9 +29,11 @@ MODEL_COLLECTIONS = {
 }
 
 RERANKER_MODELS = [
-    "BAAI/bge-reranker-large",
-    "BAAI/bge-reranker-v2-gemma",
-    "ncbi/MedCPT-Cross-Encoder"
+    # "BAAI/bge-reranker-large",
+    # "BAAI/bge-reranker-v2-gemma",
+    "ncbi/MedCPT-Cross-Encoder",
+    "castorini/monot5-base-msmarco-10k"
+
 ]
 
 def load_reranker(model_name):
