@@ -6,9 +6,11 @@ from transformers import AutoTokenizer, AutoModelForSequenceClassification
 import torch.nn.functional as F
 import numpy as np
 import time
+from QwenReranker import QwenReranker 
 # ─── Query & runtime parameters ────────────────────────────────────────────────
-QUERY = "Use of trastuzumab-emtansine (T-DM1) instead of Pertuzumab in HER2-positive breast cancer Bolivian patients"
-TOP_K = 5
+QUERY = "Use of chlorthalidone as an alternative to hydrochlorothiazide in hypertension management due to hypokalemia concerns",
+
+TOP_K = 10
 TOP_N = 10
 DB_PATH = "chroma_db"
 
@@ -23,17 +25,15 @@ MODEL_COLLECTIONS = {
     # "NeuML/pubmedbert-base-embeddings": "pubmedbert",
     # "intfloat/e5-base-v2": "e5_base_v2",
     # "Alibaba-NLP/gte-large-en-v1.5": "gte_large_en",
-    "abhinand/MedEmbed-large-v0.1": "medembed_large",
-    # "BAAI/bge-large-en-v1.5": "bge_large_en",
-    "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
+    # "abhinand/MedEmbed-large-v0.1": "medembed_large",
+    "BAAI/bge-large-en-v1.5": "bge_large_en",
+    # "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
 }
 
 RERANKER_MODELS = [
     # "BAAI/bge-reranker-large",
     # "BAAI/bge-reranker-v2-gemma",
     "ncbi/MedCPT-Cross-Encoder",
-    "castorini/monot5-base-msmarco-10k"
-
 ]
 
 def load_reranker(model_name):
@@ -47,9 +47,9 @@ def load_reranker(model_name):
 def rerank_cross_encoder(query, passages, tokenizer, model):
     pairs = [(query, passage) for passage in passages]
     max_len = getattr(tokenizer, "model_max_length", 512)
-    print(f"Max length for {model.__class__.__name__}: {max_len}")
+    # print(f"Max length for {model.__class__.__name__}: {max_len}")
     if max_len is None or max_len > 1e5:  # Sometimes it's set to a huge placeholder
-        max_len = 1024
+        max_len = 512
     encodings = tokenizer.batch_encode_plus(
         pairs,
         padding=True,
@@ -147,4 +147,31 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
             torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
             gc.collect()
-        
+
+
+    qwen_reranker = QwenReranker("Qwen/Qwen3-Reranker-0.6B", device=DEVICE)
+
+    # … inside your current for-loop over MODEL_COLLECTIONS …
+    # after you already collected `metadatas` from ChromaDB:
+
+    # ------------------------------------------------------------------
+    # Build doc strings (title + abstract) and run the LLM reranker
+    # ------------------------------------------------------------------
+    docs_for_llm = [
+        f"Title: {m.get('title', '')}. Abstract: {m.get('abstract', '')}"
+        for m in metadatas
+    ]
+    llm_scores = qwen_reranker.score(QUERY, docs_for_llm)
+
+    # Combine with metadata and sort
+    llm_reranked = sorted(zip(llm_scores, metadatas), key=lambda x: -x[0])
+
+    print(f"\nReranking with: Qwen3-Reranker-4B")
+    for i, (s, meta) in enumerate(llm_reranked, 1):
+        print(
+            f"{i:2}. {meta.get('title','<no title>')}\n"
+            f"    LLM score: {s:.4f}\n"
+            f"    publication_type: {meta.get('publication_type','<no publication_type>')}\n"
+        )
+        if i >= TOP_N:
+            break
