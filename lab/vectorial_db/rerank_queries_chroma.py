@@ -120,7 +120,6 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
 
 
     # For each reranker model
-
     for reranker_name in RERANKER_MODELS:
         print(f"\nReranking with: {reranker_name}")
         tokenizer, reranker = load_reranker(reranker_name)
@@ -143,8 +142,9 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
             if i >= TOP_N:
                 break
         del tokenizer, reranker
-        gc.collect()
+        
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
+            gc.collect()
         

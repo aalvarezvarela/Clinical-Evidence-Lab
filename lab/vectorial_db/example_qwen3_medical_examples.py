@@ -4,15 +4,18 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 # ----------------- helpers you already wrote ----------------- #
 def format_instruction(query, doc):
     instruction = (
-    "Given a clinical query, retrieve relevant abstracts that provide evidence supporting the use "
-    "of the indicated drug or therapeutic strategy for the specified clinical condition. Relevant "
-    "abstracts may include information about clinical efficacy, recommended dosing, safety considerations, "
-    "mechanistic explanations, guidelines, or clinical evidence regarding therapeutic substitutions if "
-    "mentioned in the query."
-)
+        """
+        Given a clinical query, retrieve relevant abstracts that provide evidence supporting the use of
+        the indicated drug or therapeutic strategy for the specified clinical condition.
+        Relevant abstracts may include information about clinical efficacy, recommended dosing, safety considerations, 
+        mechanistic explanations, guidelines, clinical evidence regarding therapeutic substitutions if mentioned in 
+        the query, or data explicitly supporting the clinical claim made in the query.
+        """
+    )
+
     return (
         "<Instruct>: {instruction}\n<Query>: {query}\n<Document>: {doc}".format(
-            instruction=instruction, query=query, doc=doc
+            instruction=instruction.replace("\n", " ").strip(), query=query, doc=doc
         )
     )
 
@@ -41,9 +44,14 @@ def compute_logits(inputs):
     return scores.cpu().tolist()
 # -------------------------------------------------------------- #
 
+model_name = "Qwen/Qwen3-Reranker-0.6B"
+model_name = "Qwen/Qwen3-Reranker-4B"
+
+
 # -------------- model / tokenizer initialisation -------------- #
-tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3-Reranker-0.6B", padding_side="left")
-model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-Reranker-0.6B").eval()
+tokenizer = AutoTokenizer.from_pretrained(model_name, padding_side="left")
+model = AutoModelForCausalLM.from_pretrained(model_name).eval()
+
 
 token_false_id = tokenizer.convert_tokens_to_ids("no")
 token_true_id  = tokenizer.convert_tokens_to_ids("yes")
@@ -51,10 +59,10 @@ max_length = 8192
 
 prefix = (
     "<|im_start|>system\nEvaluate whether the provided Document (abstract) contains relevant clinical evidence, "
-    "guidelines, or context that supports the use of the indicated drug or therapeutic strategy for the "
-    "clinical condition described in the Query. Relevant information includes clinical efficacy outcomes, "
-    "dosage recommendations, safety considerations, mechanistic explanations, or regional guidelines. "
-    'Answer strictly with "yes" if relevant or "no" if not relevant.<|im_end|>\n'
+    "guidelines, or context that supports the clinical claim made in the Query. Relevant information includes "
+    "clinical efficacy outcomes, dosage recommendations, safety considerations, mechanistic explanations, or "
+    "regional guidelines. Answer strictly with \"yes\" if the Document supports the claim in the Query, and \"no\" "
+    "if it does not support, contradicts or is unrelated to the claim.<|im_end|>\n"
     "<|im_start|>user\n"
 )
 suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
@@ -67,24 +75,24 @@ suffix_tokens = tokenizer.encode(suffix, add_special_tokens=False)
 queries = [
     # Original medically-focused queries
     "Use of chlorthalidone as an alternative to hydrochlorothiazide in hypertension management due to hypokalemia concerns",
-    "Use of ibuprofen to reduce body temperature",
+    # "Use of ibuprofen to reduce body temperature",
 
-    # Additional medically-focused queries
-    "Can chlorthalidone replace hydrochlorothiazide in hypertensive adults experiencing low potassium levels?",
-    "Effectiveness of ibuprofen in managing fever symptoms",
-    "Clinical recommendations for replacing pertuzumab with trastuzumab-emtansine (T-DM1) in HER2-positive breast cancer patients",
-    "Safety concerns associated with chronic ibuprofen use in elderly patients",
-    "Recommended dose adjustments for chlorthalidone in patients previously treated with hydrochlorothiazide",
-    "Mechanistic rationale for using trastuzumab-emtansine (T-DM1) as a substitute for trastuzumab in HER2-positive metastatic breast cancer",
-    "Ibuprofen versus acetaminophen for fever management in pediatric patients",
-    "Evidence supporting the efficacy of pertuzumab-based therapies in HER2-positive breast cancer treatment"
+    # # Additional medically-focused queries
+    # "Can chlorthalidone replace hydrochlorothiazide in hypertensive adults experiencing low potassium levels?",
+    # "Effectiveness of ibuprofen in managing fever symptoms",
+    # "Clinical recommendations for replacing pertuzumab with trastuzumab-emtansine (T-DM1) in HER2-positive breast cancer patients",
+    # "Safety concerns associated with chronic ibuprofen use in elderly patients",
+    # "Recommended dose adjustments for chlorthalidone in patients previously treated with hydrochlorothiazide",
+    # "Mechanistic rationale for using trastuzumab-emtansine (T-DM1) as a substitute for trastuzumab in HER2-positive metastatic breast cancer",
+    # "Ibuprofen versus acetaminophen for fever management in pediatric patients",
+    # "Evidence supporting the efficacy of pertuzumab-based therapies in HER2-positive breast cancer treatment"
 ]
 
 docs = [
     # Hypertension-related documents
     "Chlorthalidone is effective for treating hypertension, particularly in patients who have experienced hypokalemia from hydrochlorothiazide therapy.",
     "Hydrochlorothiazide is a commonly prescribed diuretic but can sometimes lead to low potassium levels.",
-    "Chlorthalidone may be considered a suitable first-line alternative to hydrochlorothiazide in hypertension treatment guidelines.",
+    "Chlorthalidone is not sutable as a substitute of hydrochlorothiazide to treat hypertension. It increases the risk of hypokalemia.",
     "Dose adjustment recommendations suggest transitioning from hydrochlorothiazide to chlorthalidone at a ratio of approximately 25 mg to 12.5 mg daily.",
 
     # Ibuprofen-related documents
