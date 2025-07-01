@@ -29,7 +29,7 @@ class QwenReranker:
             "guidelines, or context that supports the clinical claim made in the Query. Relevant information includes "
             "clinical efficacy outcomes, dosage recommendations, safety considerations, mechanistic explanations, or "
             "regional guidelines. Answer strictly with \"yes\" if the Document supports the claim in the Query, and "
-            "\"no\" if it does not support, contradicts or is unrelated to the claim.<|im_end|>\n"
+            "\"no\" if it is against, contradicts or is unrelated to the claim.<|im_end|>\n"
             "<|im_start|>user\n"
         )
         self.suffix  = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
@@ -42,7 +42,7 @@ class QwenReranker:
         instruction = (
             "Given a clinical query, retrieve relevant abstracts that provide evidence supporting the use of "
             "the indicated drug or therapeutic strategy for the specified clinical condition. Relevant abstracts "
-            "may include information about clinical efficacy, recommended dosing, safety considerations, "
+            "supporting the claims may include information about clinical efficacy, recommended dosing, safety considerations, "
             "mechanistic explanations, guidelines, clinical evidence regarding therapeutic substitutions if "
             "mentioned in the query, or data explicitly supporting the clinical claim made in the query."
         )
