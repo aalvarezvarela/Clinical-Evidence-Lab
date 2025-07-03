@@ -19,7 +19,7 @@ class ClinicalEvidenceReranker:
     def __init__(
         self,
         model_name_or_path: str = "Qwen/Qwen3-Reranker-0.6B",
-        max_length: int = 8192,
+        max_length: int = 4096,
         device: Union[str, torch.device] = "cpu",
         dtype: torch.dtype = torch.float32,   # fp32 is safe on CPU
     ) -> None:
@@ -78,32 +78,37 @@ class ClinicalEvidenceReranker:
         self,
         pairs: List[Tuple[str, str]],
         instruction: str | None = None,
+        batch_size: int = 10,
     ) -> List[List[float]]:
         """
         Parameters
         ----------
         pairs : list of (query, document)
         instruction : optional custom instruction (if None, uses default)
+        batch_size : number of pairs per batch
 
         Returns
         -------
         List[List[float]] with shape (len(pairs), 3) in the order:
         [support, neutral, against]
         """
-        encoded = self._prepare_batch(pairs, instruction or self.default_instruction)
-        logits  = self.model(**encoded).logits[:, -1, :]  # (batch, vocab)
-
-        # gather logit for each verbalizer token
-        logit_vec = torch.stack(
-            [
-                logits[:, self.label_token_ids["support"]],
-                logits[:, self.label_token_ids["against"]],
-                logits[:, self.label_token_ids["neutral"]],
-            ],
-            dim=1,   # (batch, 3)
-        )
-        probs = torch.softmax(logit_vec, dim=1).cpu().tolist()
-        return probs
+        all_probs = []
+        instr = instruction or self.default_instruction
+        for i in range(0, len(pairs), batch_size):
+            batch = pairs[i : i + batch_size]
+            encoded = self._prepare_batch(batch, instr)
+            logits  = self.model(**encoded).logits[:, -1, :]  # (batch, vocab)
+            logit_vec = torch.stack(
+                [
+                    logits[:, self.label_token_ids["support"]],
+                    logits[:, self.label_token_ids["against"]],
+                    logits[:, self.label_token_ids["neutral"]],
+                ],
+                dim=1,
+            )
+            probs = torch.softmax(logit_vec, dim=1).cpu().tolist()
+            all_probs.extend(probs)
+        return all_probs
 
     # --------------------------------------------------------------------- #
     #                       Convenience helpers                             #

@@ -5,7 +5,7 @@ import numpy as np
 from ClinicalEvidenceReranker import ClinicalEvidenceReranker
 from CrossEncoderReranker import CrossEncoderReranker
 # ─── Query & runtime parameters ────────────────────────────────────────────────
-QUERY =  "Chlorthalidone is as an alternative to hydrochlorothiazide in hypertension. Chlorthalidone treatment does not trigger hypokalemia."
+QUERY =  "Chlorthalidone is an alternative to hydrochlorothiazide in hypertension treatment. Chlorthalidone treatment does not trigger hypokalemia."
 
 TOP_K = 25
 TOP_N = 10
@@ -126,11 +126,11 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
 
         print(f"\nTop {TOP_N} ranked by support of claim:")
         for rank, entry in enumerate(enriched[:TOP_N], 1):
-            p_sup, p_neu, p_against = entry["probs"]
+            p_sup, p_against, p_neu = entry["probs"]
             title   = entry["meta"].get("title", "<no title>")
             best    = entry["best"]
             print(
                 f"{rank:2}. {title}\n"
-                f"      support={p_sup:.2%} | against={p_neu:.2%} | neutral={p_against:.2%}"
+                f"      support={p_sup:.2%} | against={p_against:.2%} | neutral={p_neu:.2%}"
                 f"   →  {best}"
             )
