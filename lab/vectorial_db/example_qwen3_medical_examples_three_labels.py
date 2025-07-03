@@ -45,8 +45,6 @@ def compute_logits(inputs):
     return probs.cpu()  # Tensor is easier than list later on
 
 
-# -------------------------------------------------------------- #
-
 model_name = "Qwen/Qwen3-Reranker-0.6B"
 # model_name = "Qwen/Qwen3-Reranker-4B"
 
@@ -58,7 +56,7 @@ model = AutoModelForCausalLM.from_pretrained(model_name).eval()
 
 token_supports_id = tokenizer.convert_tokens_to_ids("supports")
 token_irrelevant_id = tokenizer.convert_tokens_to_ids("irrelevant")  # ← name clearer than “neutral” here
-token_contradicts_id = tokenizer.convert_tokens_to_ids("contradicts")
+token_contradicts_id = tokenizer.convert_tokens_to_ids("contradict")
 
 max_length = 8192
 
@@ -67,9 +65,9 @@ prefix = (
     "Evaluate whether the provided Document (abstract) contains relevant clinical evidence, guidelines, or "
     "context with respect to the clinical claim made in the Query. "
     "Reply with exactly one of the three labels below on a **single line**:\n"
-    "• supports     – the document provides evidence that supports or is consistent with the claim\n"
-    "• irrelevant   – the document is unrelated to the claim or offers no bearing on it\n"
-    "• contradicts  – the document actively refutes or conflicts with the claim\n"
+    "- supports     – the document provides evidence that supports or is consistent with the claim\n"
+    "- irrelevant   – the document is unrelated to the claim or offers no bearing on it\n"
+    "- contradict  – the document actively refutes or conflicts with the claim\n"
     "<|im_end|>\n"
     "<|im_start|>user\n"
 )
@@ -140,7 +138,7 @@ for (q_idx, d_idx), s in zip(qid_index, scores):
 
 # -------------------------- print nicely ---------------------- #
 
-labels = ["supports", "irrelevant", "contradicts"]
+labels = [" supports", " irrelevant", " contradicts"]
 
 for q_idx, query in enumerate(queries):
     print(f"\n▶ Query: {query}")
@@ -149,3 +147,12 @@ for q_idx, query in enumerate(queries):
         pred = labels[int(p.argmax())]
         print(f"  • Doc {d_idx + 1}: {doc}")
         print(f"    supports={p[0]:.2%}, irrelevant={p[1]:.2%}, contradicts={p[2]:.2%} → {pred}")
+
+
+def inspect_token(word: str):
+    ids = tokenizer.encode(" " + word, add_special_tokens=False)
+    s   = tokenizer.decode(ids)
+    print(f'"{word}": {ids}  ⟶  "{s}"')
+
+for w in ["supports", "irrelevant", "contradict"]:
+    inspect_token(w)
