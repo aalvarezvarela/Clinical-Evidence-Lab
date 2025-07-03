@@ -121,25 +121,20 @@ class ClinicalEvidenceReranker:
         )
 
     def _prepare_batch(self, pairs: List[Tuple[str, str]], instruction: str):
-        # 1) build the raw prompt strings
-        prompts = [self._format_prompt(instruction, q, d) for q, d in pairs]
-
-        # 2) tokenize (space reserved for prefix/suffix)
+        # 1) Build the raw prompt strings with prefix and suffix fully included
+        prompts = [
+            self.prefix + self._format_prompt(instruction, q, d) + self.suffix
+            for q, d in pairs
+        ]
+        # 2) Tokenize entire batch at once, with padding
         enc = self.tokenizer(
             prompts,
-            padding=False,
-            truncation="longest_first",
-            return_attention_mask=False,
-            max_length=self.max_length - len(self.prefix_tokens) - len(self.suffix_tokens),
+            padding=True,
+            truncation=True,
+            max_length=self.max_length,
+            return_tensors="pt",
         )
-
-        # 3) graft prefix/suffix and pad
-        for i, ids in enumerate(enc["input_ids"]):
-            enc["input_ids"][i] = self.prefix_tokens + ids + self.suffix_tokens
-
-        enc = self.tokenizer.pad(enc, padding=True, return_tensors="pt", max_length=self.max_length)
         return {k: v.to(self.device) for k, v in enc.items()}
-
 # ------------------------------------------------------------------------- #
 #                               Demo                                        #
 # ------------------------------------------------------------------------- #
