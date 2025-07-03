@@ -8,7 +8,7 @@ import numpy as np
 import time
 from QwenReranker import QwenReranker 
 # ─── Query & runtime parameters ────────────────────────────────────────────────
-QUERY = "Use of chlorthalidone as an alternative to hydrochlorothiazide in hypertension management due to hypokalemia concerns",
+QUERY = "Use of chlorthalidone as an alternative to hydrochlorothiazide in hypertension management due to hypokalemia concerns"
 
 TOP_K = 10
 TOP_N = 10
@@ -22,12 +22,12 @@ print(f"Running on device: {DEVICE}")
 
 
 MODEL_COLLECTIONS = {
-    # "NeuML/pubmedbert-base-embeddings": "pubmedbert",
+    "NeuML/pubmedbert-base-embeddings": "pubmedbert",
     # "intfloat/e5-base-v2": "e5_base_v2",
     # "Alibaba-NLP/gte-large-en-v1.5": "gte_large_en",
     # "abhinand/MedEmbed-large-v0.1": "medembed_large",
-    "BAAI/bge-large-en-v1.5": "bge_large_en",
-    # "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
+    # "BAAI/bge-large-en-v1.5": "bge_large_en",
+    "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
 }
 
 RERANKER_MODELS = [
@@ -98,6 +98,7 @@ for hf_name, coll_name in MODEL_COLLECTIONS.items():
         gc.collect()
     model = SentenceTransformer(hf_name, trust_remote_code=True, device=DEVICE)
     input_text = f"query: {QUERY}" if "e5" in hf_name else QUERY
+
     query_vec = model.encode(input_text, normalize_embeddings=True)
     res = collection.query(
         query_embeddings=[query_vec.tolist()],

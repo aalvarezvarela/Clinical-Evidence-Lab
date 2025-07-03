@@ -40,7 +40,7 @@ def compute_logits(inputs):
     irrelevant_vec = logits[:, token_irrelevant_id]
     contradicts_vec = logits[:, token_contradicts_id]
 
-    stacked = torch.stack([supports_vec, irrelevant_vec, contradicts_vec], dim=1)
+    stacked = torch.stack([supports_vec, contradicts_vec, irrelevant_vec], dim=1)
     probs = torch.softmax(stacked, dim=1)  # shape: [batch, 3]
     return probs.cpu()  # Tensor is easier than list later on
 
@@ -55,8 +55,8 @@ model = AutoModelForCausalLM.from_pretrained(model_name).eval()
 
 
 token_supports_id = tokenizer.convert_tokens_to_ids("supports")
-token_irrelevant_id = tokenizer.convert_tokens_to_ids("irrelevant")  # ← name clearer than “neutral” here
-token_contradicts_id = tokenizer.convert_tokens_to_ids("contradict")
+token_irrelevant_id = tokenizer.convert_tokens_to_ids("neutral")  # ← name clearer than “neutral” here
+token_contradicts_id = tokenizer.convert_tokens_to_ids("against")
 
 max_length = 8192
 
@@ -66,12 +66,13 @@ prefix = (
     "context with respect to the clinical claim made in the Query. "
     "Reply with exactly one of the three labels below on a **single line**:\n"
     "- supports     – the document provides evidence that supports or is consistent with the claim\n"
-    "- irrelevant   – the document is unrelated to the claim or offers no bearing on it\n"
-    "- contradict  – the document actively refutes or conflicts with the claim\n"
+    "- neutral   – the document is unrelated to the claim or offers no bearing on it\n"
+    "- against  – the document actively refutes or conflicts with the claim\n"
     "<|im_end|>\n"
     "<|im_start|>user\n"
 )
 suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+# suffix = "<|im_end|>\n<|im_start|>assistant\n"
 
 prefix_tokens = tokenizer.encode(prefix, add_special_tokens=False)
 suffix_tokens = tokenizer.encode(suffix, add_special_tokens=False)
@@ -80,7 +81,7 @@ suffix_tokens = tokenizer.encode(suffix, add_special_tokens=False)
 # --------------------------- DATA ----------------------------- #
 queries = [
     # Original medically-focused queries
-    "Use of chlorthalidone as an alternative to hydrochlorothiazide in hypertension management due to hypokalemia concerns",
+    "Chlorthalidone is as an alternative to hydrochlorothiazide in hypertension. Chlorthalidone treatment does not trigger hypokalemia.",
     # "Use of ibuprofen to reduce body temperature",
     # # Additional medically-focused queries
     # "Can chlorthalidone replace hydrochlorothiazide in hypertensive adults experiencing low potassium levels?",
@@ -97,7 +98,7 @@ docs = [
     # Hypertension-related documents
     "Chlorthalidone is effective for treating hypertension, particularly in patients who have experienced hypokalemia from hydrochlorothiazide therapy.",
     "Hydrochlorothiazide is a commonly prescribed diuretic but can sometimes lead to low potassium levels.",
-    "Chlorthalidone is not sutable as a substitute of hydrochlorothiazide to treat hypertension. It increases the risk of hypokalemia.",
+    "Chlorthalidone is not an alternative to hydrochlorothiazide to treat hypertension. It increases the risk of hypokalemia.",
     "Dose adjustment recommendations suggest transitioning from hydrochlorothiazide to chlorthalidone at a ratio of approximately 25 mg to 12.5 mg daily.",
     # Ibuprofen-related documents
     "Ibuprofen is a nonsteroidal anti-inflammatory drug (NSAID) frequently used to manage fever, inflammation, and pain.",
@@ -138,7 +139,8 @@ for (q_idx, d_idx), s in zip(qid_index, scores):
 
 # -------------------------- print nicely ---------------------- #
 
-labels = [" supports", " irrelevant", " contradicts"]
+labels = ["supports", "contradicts", "irrelevant"]
+
 
 for q_idx, query in enumerate(queries):
     print(f"\n▶ Query: {query}")
@@ -150,9 +152,9 @@ for q_idx, query in enumerate(queries):
 
 
 def inspect_token(word: str):
-    ids = tokenizer.encode(" " + word, add_special_tokens=False)
+    ids = tokenizer.encode(word, add_special_tokens=False)
     s   = tokenizer.decode(ids)
     print(f'"{word}": {ids}  ⟶  "{s}"')
 
-for w in ["supports", "irrelevant", "contradict"]:
+for w in ["supports", "against"]:
     inspect_token(w)

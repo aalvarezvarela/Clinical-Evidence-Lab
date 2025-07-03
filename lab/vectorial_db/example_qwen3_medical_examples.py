@@ -45,7 +45,7 @@ def compute_logits(inputs):
 # -------------------------------------------------------------- #
 
 model_name = "Qwen/Qwen3-Reranker-0.6B"
-model_name = "Qwen/Qwen3-Reranker-4B"
+# model_name = "Qwen/Qwen3-Reranker-4B"
 
 
 # -------------- model / tokenizer initialisation -------------- #
