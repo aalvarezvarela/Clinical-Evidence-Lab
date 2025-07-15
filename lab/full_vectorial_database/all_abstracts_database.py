@@ -11,7 +11,7 @@ input_paths = [
     p for p in glob.glob(f"{input_folder}/**/*.jsonl", recursive=True)
     if not any(
         f"/{year}/" in p or p.startswith(f"{input_folder}{year}/")
-        for year in ["2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2020"]
+        for year in ["2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019"]
     )
 ]
 input_paths.reverse()
