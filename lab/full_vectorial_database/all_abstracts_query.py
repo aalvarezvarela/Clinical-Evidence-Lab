@@ -88,7 +88,7 @@ for i, (meta, dist) in enumerate(zip(metadatas[:TOP_K], res["distances"][0][:TOP
     print(
         f"{i:2}. {meta.get('title', '<no title>')}\n"
         f"    cosine distance: {dist:.4f}\n"
-        f"    publication_type: {meta.get('publication_type', '<no publication_type>')}\n"
+        f"    publication_type: {meta.get('publication_types', '<no publication_type>')}\n"
         f"    publication_date: {meta.get('publication_date', '<no publication_date>')}\n"
     )
 
@@ -124,6 +124,6 @@ for i, (score, meta) in enumerate(final_ranking, 1):
     print(
         f"{i:2}. {meta.get('title','<no title>')}\n"
         f"    Qwen score: {score:.4f}\n"
-        f"    publication_type: {meta.get('publication_type','<no publication_type>')}\n"
+        f"    publication_type: {meta.get('publication_types','<no publication_type>')}\n"
         f"    publication_date: {meta.get('publication_date', '<no publication_date>')}\n"
     )
