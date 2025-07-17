@@ -11,7 +11,7 @@ input_paths = [
     p for p in glob.glob(f"{input_folder}/**/*.jsonl", recursive=True)
     if not any(
         f"/{year}/" in p or p.startswith(f"{input_folder}{year}/")
-        for year in ["2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019"]
+        for year in ["2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019", "2022", "2023"]
     )
 ]
 # input_paths.reverse()
@@ -77,6 +77,7 @@ for path in tqdm(input_paths, desc="Files", unit="file"):
             #convert to dict if it's a string
             try:
                 entry = json.loads(entry)
+                print(f"Converted string to dict in {path}")
             except json.JSONDecodeError:
                 print(f"⚠️ Skipping corrupt entry in {path}: {entry}")
                 continue
@@ -123,4 +124,6 @@ for path in tqdm(input_paths, desc="Files", unit="file"):
                     embeddings=[entry[model_name]],
                     metadatas=[metadata],
                 )
-            
+            else:
+                print(f"⚠️ No embedding found for {doi} in model {model_name}, skipping upsert.")
+                continue
