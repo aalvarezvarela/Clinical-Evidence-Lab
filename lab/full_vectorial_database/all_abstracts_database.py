@@ -14,7 +14,7 @@ input_paths = [
         for year in ["2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2019"]
     )
 ]
-input_paths.reverse()
+# input_paths.reverse()
 
 # All possible model names and their Chroma collection names
 model_collections = {
@@ -73,6 +73,14 @@ for path in tqdm(input_paths, desc="Files", unit="file"):
     
     # For each record, upsert all available embedding vectors
     for entry in records:
+        if not isinstance(entry, dict):
+            #convert to dict if it's a string
+            try:
+                entry = json.loads(entry)
+            except json.JSONDecodeError:
+                print(f"⚠️ Skipping corrupt entry in {path}: {entry}")
+                continue
+        
         doi = entry.get("doi")
         
         if not doi:
