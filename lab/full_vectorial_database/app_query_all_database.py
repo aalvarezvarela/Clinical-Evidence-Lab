@@ -30,35 +30,46 @@ from src.rerankers.QwenReranker import QwenReranker
 DB_PATH     = "all_abstracts_chroma_db"
 DEVICE      = "cpu"            # change to "cuda" if you have a GPU
 TOP_SHOW    = 10
-CANDS_CE    = 100              # docs passed from vector search to CE stage
+CANDS_CE    = 120              # docs passed from vector search to CE stage
 
 # ─── model menus ───────────────────────────────────────────────────────────
 EMBED_OPTIONS = ["Qwen/Qwen3-Embedding-0.6B"]                    # easily extend later
 CE_OPTIONS    = [
     "ncbi/MedCPT-Cross-Encoder",
-    "BAAI/bge-reranker-large",
-    "cross-encoder/nli-deberta-v3-large",
+    # "cross-encoder/nli-deberta-v3-large",
+    # "BAAI/bge-reranker-large",
 ]
 LLM_MODEL = "Qwen/Qwen3-Reranker-0.6B"
-
-# ─── helpers ───────────────────────────────────────────────────────────────
 def render(meta, metric_name, metric_val):
     title  = meta.get("title", "<no title>")
     date   = meta.get("publication_date", meta.get("date", "<no date>"))
-    ptype  = meta.get("publication_types", meta.get("publication_type", "<no type>"))
-    doi    = meta.get("doi", "<no doi>").split("\n")[0]           # <── NEW
+    ptype  = meta.get("publication_types", meta.get("publication_type","<no type>"))
+
+    # DOI: keep only first token, build clickable link
+    doi_raw  = meta.get("doi", "").split("\n")[0].strip()
+    doi_html = (
+        f'<a href="https://doi.org/{doi_raw}" target="_blank">🔗 {doi_raw}</a>'
+        if doi_raw else "🔗 <no doi>"
+    )
+
     abstract = meta.get("abstract", "No abstract")
 
+    # card header
     st.markdown(
         f"**{title}**<br>"
         f"<span style='font-size:0.9em;'>"
-        f"🗓️ {date} | Type: {ptype} | DOI: {doi} | "
-        f"{metric_name}: <b>{metric_val:.4f}</b>"
+        f"📅 {date} &nbsp;|&nbsp; "
+        f"🏷️ {ptype} &nbsp;|&nbsp; "
+        f"{doi_html} &nbsp;|&nbsp; "
+        f"📊 <b>{metric_name}: {metric_val:.4f}</b>"
         f"</span>",
         unsafe_allow_html=True,
     )
-    with st.expander("Abstract"):
+
+    # collapsible abstract
+    with st.expander("📝 Abstract"):
         st.markdown(abstract)
+
     st.markdown("---")
 
 @st.cache_resource(show_spinner=False)
