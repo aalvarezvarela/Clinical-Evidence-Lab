@@ -114,15 +114,22 @@ collections = {
 input_paths = discover_files()
 tqdm.write(f"Found {len(input_paths):,} files to ingest.")
 
+
+
 # ── main ingest loop ──
 for model_name, collection in collections.items():
     ids, embs, metas = [], [], []  # current batch buffers
+    existing_ids = set(collection.get(include=[])["ids"])
+    tqdm.write(f"🔍 {len(existing_ids):,} existing IDs retrieved from collection '{model_name}'.")
 
     for path in tqdm(input_paths, desc=f"Ingesting for {model_name}", unit="file"):
         for rec in stream_records(path):
             doi = (rec.get("doi") or "").split("\n")[0].strip()
             if not doi:
                 continue
+            if doi in existing_ids:
+                print(f"⚠️ Skipping existing DOI: {doi}")
+                continue  # Skip duplicates or empty DOIs
             
             if model_name not in rec or not rec[model_name]:
                 continue  # record has no embedding for this model
@@ -140,6 +147,8 @@ for model_name, collection in collections.items():
             ids.append(doi)
             embs.append(rec[model_name])
             metas.append(meta)
+
+            existing_ids.add(doi) #to ensure no duplicates arises
 
             if len(ids) >= BATCH_SIZE:
                 collection.upsert(ids=ids, embeddings=embs, metadatas=metas)
