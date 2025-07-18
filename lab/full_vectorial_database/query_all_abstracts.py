@@ -16,9 +16,9 @@ import torch.nn.functional as F
 from src.rerankers.QwenReranker import QwenReranker
 
 # ─── Query & runtime parameters ────────────────────────────────────────────────
-QUERY = "Use of chlorthalidone as an alternative to hydrochlorothiazide in hypertension management due to hypokalemia concerns"
+QUERY = "Use of lapatinib as an alternative to trastuzumab in HER2-positive breast cancer management due to concerns about cardiotoxicity"
 
-TOP_N = 100   # Number of candidates for first reranker
+TOP_N = 100  # Number of candidates for first reranker
 TOP_K = 10   # Number for final output (after second reranker)
 
 DB_PATH = "all_abstracts_chroma_db"
@@ -126,4 +126,6 @@ for i, (score, meta) in enumerate(final_ranking, 1):
         f"    Qwen score: {score:.4f}\n"
         f"    publication_type: {meta.get('publication_types','<no publication_type>')}\n"
         f"    publication_date: {meta.get('publication_date', '<no publication_date>')}\n"
+        f"    doi: {meta.get('doi', '<no doi>').split('\n')[0]}\n"
+        f"    abstract: {meta.get('abstract', '<no abstract>')}\n"
     )
