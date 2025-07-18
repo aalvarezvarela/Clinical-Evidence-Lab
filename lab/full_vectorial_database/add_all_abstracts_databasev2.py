@@ -7,6 +7,7 @@ import json
 
 import chromadb
 from tqdm import tqdm
+from chromadb.errors import DuplicateIDError
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 INPUT_FOLDER = Path("/media/panchojasen/TOSHIBA EXT1/Watson Holmes/")
@@ -128,7 +129,7 @@ for model_name, collection in collections.items():
             if not doi:
                 continue
             if doi in existing_ids:
-                print(f"⚠️ Skipping existing DOI: {doi}")
+                # print(f"⚠️ Skipping existing DOI: {doi}")
                 continue  # Skip duplicates or empty DOIs
             
             if model_name not in rec or not rec[model_name]:
@@ -148,11 +149,22 @@ for model_name, collection in collections.items():
             embs.append(rec[model_name])
             metas.append(meta)
 
-            existing_ids.add(doi) #to ensure no duplicates arises
+            # existing_ids.add(doi) #to ensure no duplicates arises
 
             if len(ids) >= BATCH_SIZE:
-                collection.upsert(ids=ids, embeddings=embs, metadatas=metas)
-                ids.clear(); embs.clear(); metas.clear()
+                try:
+                    collection.upsert(ids=ids, embeddings=embs, metadatas=metas)
+                except DuplicateIDError as e:
+                    tqdm.write(f"⚠️ Batch insertion failed due to duplicates. Attempting individual inserts. Error: {e}")
+                    # Try inserting each item individually
+                    for id_single, emb_single, meta_single in zip(ids, embs, metas):
+                        try:
+                            collection.upsert(ids=[id_single], embeddings=[emb_single], metadatas=[meta_single])
+                        except DuplicateIDError:
+                            tqdm.write(f"⚠️ Skipping duplicate DOI during individual insert: {id_single}")
+                            continue
+                finally:
+                    ids.clear(); embs.clear(); metas.clear()
 
     # flush tail of last batch
     if ids:
