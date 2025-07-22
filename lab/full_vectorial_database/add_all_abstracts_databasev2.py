@@ -11,7 +11,7 @@ from chromadb.errors import DuplicateIDError
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 INPUT_FOLDER = Path("/media/panchojasen/TOSHIBA EXT1/Watson Holmes/")
-EXCLUDE_YEARS = {"2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2025", "2024", "2023", '2022', '2021',}
+EXCLUDE_YEARS = {"2010", "2011", "2012", "2013", "2025", "2024", "2023", '2022', '2021', '2020', '2019', '2018'}
 
 MODEL_COLLECTIONS: Dict[str, str] = {
     "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
