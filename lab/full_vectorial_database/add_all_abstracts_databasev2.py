@@ -11,7 +11,7 @@ from chromadb.errors import DuplicateIDError
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 INPUT_FOLDER = Path("/media/panchojasen/TOSHIBA EXT1/Watson Holmes/")
-EXCLUDE_YEARS = {"2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2018", "2025", "2024"}
+EXCLUDE_YEARS = {"2010", "2011", "2012", "2013", "2014", "2015", "2016", "2017", "2025", "2024", "2023", '2022', '2021',}
 
 MODEL_COLLECTIONS: Dict[str, str] = {
     "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
@@ -120,7 +120,8 @@ tqdm.write(f"Found {len(input_paths):,} files to ingest.")
 # ── main ingest loop ──
 for model_name, collection in collections.items():
     ids, embs, metas = [], [], []  # current batch buffers
-    existing_ids = set(collection.get(include=[])["ids"])
+    # existing_ids = set(collection.get(include=[])["ids"])
+    existing_ids = set()
     tqdm.write(f"🔍 {len(existing_ids):,} existing IDs retrieved from collection '{model_name}'.")
 
     for path in tqdm(input_paths, desc=f"Ingesting for {model_name}", unit="file"):
@@ -154,6 +155,7 @@ for model_name, collection in collections.items():
             if len(ids) >= BATCH_SIZE:
                 try:
                     collection.upsert(ids=ids, embeddings=embs, metadatas=metas)
+                
                 except DuplicateIDError as e:
                     tqdm.write(f"⚠️ Batch insertion failed due to duplicates. Attempting individual inserts. Error: {e}")
                     # Try inserting each item individually

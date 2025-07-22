@@ -14,6 +14,7 @@ sys.path.append(REPO_PATH)
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 import torch.nn.functional as F
 from src.rerankers.QwenReranker import QwenReranker
+from get_openai_summary import get_openai_summary
 
 # ─── Query & runtime parameters ────────────────────────────────────────────────
 QUERY = "Use of lapatinib as an alternative to trastuzumab in HER2-positive breast cancer management due to concerns about cardiotoxicity"
@@ -110,6 +111,14 @@ top_ce_metas = [m for _, m, _ in top_ce]
 print(f"\nTop {TOP_K} after first reranking (Cross-Encoder):")
 for i, (score, meta, _) in enumerate(top_ce, 1):
     print(f"{i:2}. {meta.get('title', '<no title>')}  [CE score: {score:.4f}]")
+
+
+summary = get_openai_summary(
+    query=QUERY,
+    top_ce_metas=top_ce_metas,
+    top_k=4,
+    print_summary=True
+)
 
 # 5. Second reranking: Qwen3-Reranker-0.6B
 qwen_reranker = QwenReranker(SECOND_RERANKER, device=DEVICE)
