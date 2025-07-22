@@ -2,15 +2,20 @@
 import streamlit as st, chromadb, torch, gc, os, sys
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
-import numpy as np
+import re
+import gc
+import torch
+
 from dotenv import load_dotenv
+from get_openai_summary import get_openai_summary  
+
 
 PASSWORD = "Watson Holmes"
 def password_gate():
     if "authenticated" not in st.session_state:
         st.session_state["authenticated"] = False
     if not st.session_state["authenticated"]:
-        st.title("🔐 Model Comparator Login")
+        st.title("🔐 Scientific Evidence Module")
         pwd = st.text_input("Enter password to access the app:", type="password")
         if st.button("Login"):
             if pwd == PASSWORD:
@@ -20,6 +25,19 @@ def password_gate():
                 st.error("Incorrect password.")
         st.stop()
 password_gate()
+
+
+
+def cleanup_memory():
+    # Clean up Streamlit cache (optional)
+    # st.cache_resource.clear()  # Uncomment if you want to clear Streamlit cache as well
+
+    # Clean up Python memory
+    gc.collect()
+    # Clean up PyTorch CUDA memory
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
 
 # ─── env & paths ───────────────────────────────────────────────────────────
 load_dotenv()
@@ -40,6 +58,17 @@ CE_OPTIONS    = [
     # "BAAI/bge-reranker-large",
 ]
 LLM_MODEL = "Qwen/Qwen3-Reranker-0.6B"
+
+def linkify_dois(text):
+    """
+    Convert DOIs in the text to Markdown links.
+    E.g., '10.1016/j.jacc.2020.01.001' -> '[10.1016/j.jacc.2020.01.001](https://doi.org/10.1016/j.jacc.2020.01.001)'
+    """
+    # DOI pattern: matches standard DOIs (case-insensitive)
+    doi_regex = r'10\.\d{4,9}/[-._;()/:A-Z0-9]+'
+    # Substitute DOI with Markdown link
+    return re.sub(doi_regex, lambda m: f'[{m.group(0)}](https://doi.org/{m.group(0)})', text, flags=re.I)
+
 def render(meta, metric_name, metric_val):
     title  = meta.get("title", "<no title>")
     date   = meta.get("publication_date", meta.get("date", "<no date>"))
@@ -107,7 +136,9 @@ st.title("🔍 Three‑step Semantic Search")
 with st.sidebar:
     embed_choice = st.selectbox("Embedding model", EMBED_OPTIONS, index=0)
     ce_choice    = st.selectbox("Cross‑Encoder",    CE_OPTIONS,    index=0)
-    use_llm      = st.checkbox("Enable Qwen‑LLM reranker", value=True)
+    use_summary  = st.checkbox("Show bibliography summary (GPT-4)", value=True)
+    use_llm      = st.checkbox("Enable Qwen‑LLM reranker", value=False)
+
 
 query = st.text_area("Query", height=80,
                      placeholder="Paste your biomedical question…", value = "Use of lapatinib as an alternative to trastuzumab in HER2-positive breast cancer management due to concerns about cardiotoxicity")
@@ -119,30 +150,23 @@ if st.button("Run"):
         st.error("Please enter a query ≥ 5 characters.")
         st.stop()
 
+    #print a message that the pipeline is starting
+    st.info("Starting vectorial database search pipeline…")
     # ─ Vector search ──────────────────────────────────────────────────────
     embedder = get_embedder(embed_choice)
     q_vec = embedder.encode(query, normalize_embeddings=True)
 
     client = chromadb.PersistentClient(DB_PATH)
-    coll   = client.get_collection("qwen3_embedding")   # (fixed name for now)
+    collection   = client.get_collection("qwen3_embedding")   # (fixed name for now)
 
-    res = coll.query(
+    res = collection.query(
         query_embeddings=[q_vec.tolist()],
         n_results=CANDS_CE,
         include=["metadatas","distances"],
     )
     metas = res["metadatas"][0]
     dists = res["distances"][0]
-
-    # ─ Column layout adapts to LLM flag ───────────────────────────────────
-    cols = st.columns(3 if use_llm else 2)
-    col_vec, col_ce, col_llm = cols[0], cols[1], (cols[2] if use_llm else None)
-
-    # ─ Step 1: vector baseline ────────────────────────────────────────────
-    with col_vec:
-        st.subheader("Vector search")
-        for m, d in zip(metas[:TOP_SHOW], dists[:TOP_SHOW]):
-            render(m, "Cos dist", d)
+    st.success(f"Found {len(metas):,} candidates in vector search. Computing rerankers…")
 
     # ─ Step 2: CE rerank ─────────────────────────────────────────────────
     with st.spinner(f"Cross‑Encoder reranking ({ce_choice})…"):
@@ -151,6 +175,32 @@ if st.button("Run"):
         ce_scores = ce_rerank(query, abstracts, tok_ce, mod_ce)
     ranked_ce = sorted(zip(ce_scores, metas), key=lambda x: -x[0])[:TOP_SHOW]
 
+    if use_summary:
+        st.subheader("Summary of Bibliography")
+        # Select top N for summary (e.g., 4 or 5)
+        top_ce_metas = [m for _, m in ranked_ce[:4]]
+        # Show spinner since this may take a few seconds and costs tokens
+        with st.spinner("Generating summary with GPT-4.1..."):
+            summary = get_openai_summary(
+                query=query,
+                top_ce_metas=top_ce_metas,
+                top_k=TOP_SHOW,
+                print_summary=False
+            )
+        summary_md = linkify_dois(summary)
+        st.markdown(summary_md)
+        st.markdown("---")
+    
+        # ─ Column layout adapts to LLM flag ───────────────────────────────────
+    cols = st.columns(3 if use_llm else 2)
+    col_vec, col_ce, col_llm = cols[0], cols[1], (cols[2] if use_llm else None)
+
+    # ─ Step 1: vector baseline ────────────────────────────────────────────
+    with col_vec:
+        st.subheader("Vector search")
+        for m, d in zip(metas[:TOP_SHOW], dists[:TOP_SHOW]):
+            render(m, "Cos dist", d)
+    
     with col_ce:
         st.subheader("Cross‑Encoder")
         for score, meta in ranked_ce:
@@ -158,11 +208,16 @@ if st.button("Run"):
 
     # ─ Step 3: LLM rerank (optional) ─────────────────────────────────────
     if use_llm:
+        st.info("Running LLM reranking (Qwen)…")
+        del collection, client, embedder, tok_ce, mod_ce
+        with st.spinner("Cleaning memory..."):
+            cleanup_memory()
         with st.spinner("LLM reranking (Qwen)…"):
             qwen = QwenReranker(LLM_MODEL, device=DEVICE)
             passages = [f"Title: {m.get('title','')}. Abstract: {m.get('abstract','')}"
                         for _, m in ranked_ce]
             llm_scores = qwen.score(query, passages)
+        
         ranked_llm = sorted(zip(llm_scores, [m for _,m in ranked_ce]), key=lambda x:-x[0])
 
         with col_llm:

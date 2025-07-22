@@ -14,9 +14,11 @@ from src.prompts.Prompt import Prompt
 system_msg = """You are a medical expert reviewing a set of research abstracts.
 Your task is to assess and summarize the scientific evidence that may support a clinical prediction made by an AI reasoning system.
 Write a concise, professional paragraph based solely on the information contained in the provided abstracts — do not use external knowledge or assumptions.
-Reference each study by its DOI. Highlight any points of agreement among the studies, the level of evidence (e.g., meta-analysis, RCT, observational),
-and any limitations or gaps in the data. Aim to support the prediction when possible, based on available evidence.
-Only if none of the abstracts provide sufficient support, indicate that the evidence does not justify the claim.
+Reference each study by its DOI. Highlight any points of agreement among the studies, the level of evidence (e.g., meta-analysis, RCT, observational), and any limitations or gaps in the data.
+
+If no study directly addresses the full clinical claim (e.g., a direct comparison between the proposed alternative and the standard treatment), then identify and synthesize partial evidence. For example, report on the effectiveness of the alternative treatment for the condition in question, and separately on any relevant safety considerations (e.g., absence of a particular side effect), even if these come from different studies.
+
+Aim to support the prediction when possible, based on available evidence. Only if none of the abstracts provide any relevant support, indicate that the evidence does not justify the claim.
 Return only the summary text without any additional commentary or formatting."""
 
 
