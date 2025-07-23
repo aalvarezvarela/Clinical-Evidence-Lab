@@ -47,7 +47,7 @@ def make_biblio_block(metas, max_items) -> str:
         )
     return "\n".join(lines) 
 
-def get_openai_summary(query: str, top_ce_metas: list, top_k: int = 10, print_summary: bool = False) -> str:
+def get_openai_summary(query: str, top_ce_metas: list, top_k: int = 10, model:str = "gpt-4.1-2025-04-14",print_summary: bool = False) -> str:
     """
     Generate a summary of the clinical claim using GPT-4.1 based on the provided bibliographic metadata.
     
@@ -70,17 +70,18 @@ def get_openai_summary(query: str, top_ce_metas: list, top_k: int = 10, print_su
         biblio=biblio_block
     )
 
+    temperature = 1 if "o3" in model else 0.2  # lower for GPT-4.1, higher for others 
+    
     # ------------ call the model --------------------------------------------------
     response = openai.chat.completions.create(
-        model="gpt-4.1-2025-04-14",
+        model=model,
         messages=messages,
-        temperature=0.2,
-        max_tokens=500
+        temperature=temperature,
+        max_completion_tokens=2000
     )
-
     summary_text = response.choices[0].message.content.strip()
     if print_summary:
-        print("\n📑 GPT‑4.1 bibliography summary:\n")
+        print(f"\n📑 {model} bibliography summary:\n")
         print(summary_text)
         print("\n" + "─" * 80 + "\n")
     

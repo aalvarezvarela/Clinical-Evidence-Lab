@@ -117,6 +117,7 @@ summary = get_openai_summary(
     query=QUERY,
     top_ce_metas=top_ce_metas,
     top_k=4,
+    model= "o3-2025-04-16",
     print_summary=True
 )
 

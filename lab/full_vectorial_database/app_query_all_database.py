@@ -47,7 +47,7 @@ from src.rerankers.QwenReranker import QwenReranker
 
 DB_PATH     = "all_abstracts_chroma_db"
 DEVICE      = "cpu"            # change to "cuda" if you have a GPU
-TOP_SHOW    = 10
+TOP_SHOW    = 15
 CANDS_CE    = 120              # docs passed from vector search to CE stage
 
 # ─── model menus ───────────────────────────────────────────────────────────
@@ -58,6 +58,11 @@ CE_OPTIONS    = [
     # "BAAI/bge-reranker-large",
 ]
 LLM_MODEL = "Qwen/Qwen3-Reranker-0.6B"
+
+# OpenAI model identifiers
+GPT_4_MODEL = "gpt-4.1-2025-04-14"
+GPT_O1_MODEL = "o3-2025-04-16" 
+
 
 def linkify_dois(text):
     """
@@ -135,35 +140,44 @@ st.title("🔍 Three‑step Semantic Search")
 
 with st.sidebar:
     embed_choice = st.selectbox("Embedding model", EMBED_OPTIONS, index=0)
-    ce_choice    = st.selectbox("Cross‑Encoder",    CE_OPTIONS,    index=0)
-    use_summary  = st.checkbox("Show bibliography summary (GPT-4)", value=True)
+    ce_choice    = st.selectbox("Cross‑Encoder", CE_OPTIONS, index=0)
+    use_summary_4  = st.checkbox("Show bibliography summary (GPT‑4.1)", value=True)
+    use_summary_o1 = st.checkbox("Show bibliography summary (GPT‑o1)", value=True)
     use_llm      = st.checkbox("Enable Qwen‑LLM reranker", value=False)
 
 
-query = st.text_area("Query", height=80,
-                     placeholder="Paste your biomedical question…", value = "Use of lapatinib as an alternative to trastuzumab in HER2-positive breast cancer management due to concerns about cardiotoxicity")
 
+query = st.text_area("Query", height=80,
+                     placeholder="Paste your biomedical question…", value = "Is Cetuximab safe to use in combination with PDL1 inhibitors in colon cancer patients?")
+
+@st.cache_resource(show_spinner=False)     # ① keep it alive across reruns
+def get_collection(db_path: str, name: str):
+    client = chromadb.PersistentClient(path=db_path)
+    return client.get_collection(name)
 
 if st.button("Run"):
 
     if len(query.strip()) < 5:
-        st.error("Please enter a query ≥ 5 characters.")
+        st.error("Please enter a valid query (at least 5 characters)")
         st.stop()
 
-    #print a message that the pipeline is starting
-    st.info("Starting vectorial database search pipeline…")
+
     # ─ Vector search ──────────────────────────────────────────────────────
     embedder = get_embedder(embed_choice)
     q_vec = embedder.encode(query, normalize_embeddings=True)
+    
+    #print a message that the pipeline is starting
+    st.info("Starting vectorial database search...")
 
-    client = chromadb.PersistentClient(DB_PATH)
-    collection   = client.get_collection("qwen3_embedding")   # (fixed name for now)
+    # inside your Run button:
+    collection = get_collection(DB_PATH, "qwen3_embedding")   
 
     res = collection.query(
         query_embeddings=[q_vec.tolist()],
         n_results=CANDS_CE,
         include=["metadatas","distances"],
     )
+    
     metas = res["metadatas"][0]
     dists = res["distances"][0]
     st.success(f"Found {len(metas):,} candidates in vector search. Computing rerankers…")
@@ -175,21 +189,37 @@ if st.button("Run"):
         ce_scores = ce_rerank(query, abstracts, tok_ce, mod_ce)
     ranked_ce = sorted(zip(ce_scores, metas), key=lambda x: -x[0])[:TOP_SHOW]
 
-    if use_summary:
+# ─ Summaries (GPT‑4.1 / GPT‑o1) ───────────────────────────────────────
+    if use_summary_4 or use_summary_o1:
         st.subheader("Summary of Bibliography")
-        # Select top N for summary (e.g., 4 or 5)
         top_ce_metas = [m for _, m in ranked_ce[:4]]
-        # Show spinner since this may take a few seconds and costs tokens
-        with st.spinner("Generating summary with GPT-4.1..."):
-            summary = get_openai_summary(
-                query=query,
-                top_ce_metas=top_ce_metas,
-                top_k=TOP_SHOW,
-                print_summary=False
-            )
-        summary_md = linkify_dois(summary)
-        st.markdown(summary_md)
+
+        if use_summary_4:
+            with st.spinner("Generating summary with GPT‑4.1…"):
+                summary_4 = get_openai_summary(
+                    query=query,
+                    top_ce_metas=top_ce_metas,
+                    top_k=TOP_SHOW,
+                    model=GPT_4_MODEL,
+                    print_summary=False,
+                )
+            st.markdown("#### GPT‑4.1 Summary")
+            st.markdown(linkify_dois(summary_4))
+
+        if use_summary_o1:
+            with st.spinner("Generating summary with GPT‑o1…"):
+                summary_o1 = get_openai_summary(
+                    query=query,
+                    top_ce_metas=top_ce_metas,
+                    top_k=TOP_SHOW,
+                    model=GPT_O1_MODEL,
+                    print_summary=False,
+                )
+            st.markdown("#### GPT‑o1 Summary")
+            st.markdown(linkify_dois(summary_o1))
+
         st.markdown("---")
+
     
         # ─ Column layout adapts to LLM flag ───────────────────────────────────
     cols = st.columns(3 if use_llm else 2)
@@ -209,7 +239,7 @@ if st.button("Run"):
     # ─ Step 3: LLM rerank (optional) ─────────────────────────────────────
     if use_llm:
         st.info("Running LLM reranking (Qwen)…")
-        del collection, client, embedder, tok_ce, mod_ce
+        del collection, embedder, tok_ce, mod_ce, res
         with st.spinner("Cleaning memory..."):
             cleanup_memory()
         with st.spinner("LLM reranking (Qwen)…"):
