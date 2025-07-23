@@ -198,3 +198,4 @@ data/*
 chroma_db/*
 lab/vectorial_db/chroma_db/*
 lab/full_vectorial_database/all_abstracts_chroma_db/*
+lab/full_vectorial_database/2021_2025_chroma/*
