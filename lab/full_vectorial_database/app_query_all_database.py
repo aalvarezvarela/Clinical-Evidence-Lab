@@ -126,7 +126,7 @@ def get_collection(db_path: str, name: str):
     collection = client.get_collection(name)
     try:
         sample = collection.peek(1)  # forces metadata/index load
-        # If you don't store embeddings, get the dim some other way
+        
         dim = len(sample["embeddings"][0]) if "embeddings" in sample else 1536
         _ = collection.query(
             query_embeddings=[np.zeros(dim).tolist()],
