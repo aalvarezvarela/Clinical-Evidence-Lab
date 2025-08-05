@@ -13,9 +13,16 @@ input_paths = [
     p for p in glob.glob(f"{input_folder}/**/*.jsonl", recursive=True)
     if not any(
         f"/{year}/" in p or p.startswith(f"{input_folder}{year}/")
-        for year in ["2010", "2011", "2012", "2025", "2024", "2023", '2021', '2020', '2022', "2019", "2018", '2017', '2016', ]
+        for year in ["2010", "2011", "2012",  "2024", "2023", '2021', '2020', '2022', "2019", "2018", '2017',]
     )
 ]
+
+# Only include files that contain "/2013/" in the path
+input_paths = [
+    p for p in glob.glob(f"{input_folder}/**/*.jsonl", recursive=True)
+    if "/2013/" in p
+]
+
 input_paths.reverse()
 
 BATCH_SIZE = 1

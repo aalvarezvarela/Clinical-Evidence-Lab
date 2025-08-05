@@ -67,7 +67,7 @@ class PubMedAPIQuery:
 
         # 2. Loop day-by-day (newest → oldest) to stay well below the 10 000-record retstart cap
         total_days = (newer_date.date() - older_date.date()).days
-        for offset in range(total_days, -1, -1):  # reversed range
+        for offset in range(total_days, -2, -1):  # reversed range
             day = older_date + timedelta(days=offset)
             day_str = day.strftime("%Y-%m-%d")  # Use dash for file naming
             if self.data_folder and self.jsonl_exists(day_str):

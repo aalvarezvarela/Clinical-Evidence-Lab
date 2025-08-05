@@ -11,14 +11,14 @@ from chromadb.errors import DuplicateIDError
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 INPUT_FOLDER = Path("/media/panchojasen/TOSHIBA EXT1/Watson Holmes/")
-INCLUDE_YEARS  = {"2021", "2022", "2023", "2024", "2025"}  # set of years to include, empty for all
+INCLUDE_YEARS  = {}  # set of years to include, empty for all
 
 MODEL_COLLECTIONS: Dict[str, str] = {
     "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
     # add more models → collection names here if needed
 }
 
-CHROMA_PATH = "2021_2025_chroma"  # path to the ChromaDB persistent storage
+CHROMA_PATH = "2013_2025_chroma"  # path to the ChromaDB persistent storage
 BATCH_SIZE = 2000
 # ──────────────────────────────────────────────────────────────────────────────
 
