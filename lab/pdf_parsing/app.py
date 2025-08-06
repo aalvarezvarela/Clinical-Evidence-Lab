@@ -1,10 +1,10 @@
 """
 Streamlit App: Clinical Guideline NER with med7
 =============================================
-Upload a PDF **or** paste raw text, and highlight medication‑related entities using the
-`en_core_med7_trf` spaCy model.
+Upload a PDF *or* paste raw text. The app highlights medication‑related entities
+using spaCy's **en_core_med7_trf** model.
 
-Quick start
+Run locally
 -----------
 ```bash
 pip install streamlit pymupdf spacy med7
@@ -26,7 +26,7 @@ from typing import List
 # -----------------------------------------------------------------------------
 
 st.set_page_config(page_title="Clinical Guideline NER", layout="wide")
-MAX_CHARS_PER_CHUNK = 25_000  # backend constant (not user‑configurable)
+MAX_CHARS_PER_CHUNK = 25_000  # backend constant
 
 # -----------------------------------------------------------------------------
 # Load med7 ONCE at startup (GPU if available)
@@ -34,70 +34,63 @@ MAX_CHARS_PER_CHUNK = 25_000  # backend constant (not user‑configurable)
 
 @st.cache_resource(show_spinner="Loading med7 model …")
 def load_med7():
-    """Return a cached med7 model; prefers GPU if present."""
     spacy.prefer_gpu()
     return spacy.load("en_core_med7_trf")
 
-nlp = load_med7()  # ← model is initialised before any user interaction
+nlp = load_med7()
 
 # -----------------------------------------------------------------------------
 # Helper functions
 # -----------------------------------------------------------------------------
 
 def extract_text_from_pdf_by_blocks(file_bytes: bytes) -> str:
-    """Extract text block‑wise from a PDF and return it as a single string."""
+    """Extract block‑wise text from a PDF."""
     all_text: List[str] = []
     with fitz.open(stream=file_bytes, filetype="pdf") as doc:
         for page in doc:
             blocks = page.get_text("blocks")
             page_paragraphs: List[str] = []
-            for block in sorted(blocks, key=lambda b: (b[1], b[0])):  # top‑down, left‑right
-                text = block[4].strip()
-                if text:
-                    clean_text = text.replace("\n", " ")
-                    page_paragraphs.append(clean_text)
+            for block in sorted(blocks, key=lambda b: (b[1], b[0])):
+                txt = block[4].strip()
+                if txt:
+                    page_paragraphs.append(txt.replace("\n", " "))
             all_text.append("\n\n".join(page_paragraphs))
     return "\n\n".join(all_text)
 
 
-def chunk_paragraphs_by_char_limit(text: str, *, max_characters: int = MAX_CHARS_PER_CHUNK) -> List[str]:
-    """Split *text* into chunks no longer than *max_characters* while preserving paragraphs."""
-    paragraphs = text.split("\n\n")
-    chunks, current_chunk = [], []
-    current_len = 0
-
-    for para in paragraphs:
-        para = para.strip()
-        if not para:
+def chunk_paragraphs(text: str, *, max_chars: int = MAX_CHARS_PER_CHUNK) -> List[str]:
+    paras = text.split("\n\n")
+    chunks, current, length = [], [], 0
+    for p in paras:
+        p = p.strip()
+        if not p:
             continue
-        para_len = len(para) + 2  # account for the '\n\n' separator
-        if current_len + para_len > max_characters and current_chunk:
-            chunks.append("\n\n".join(current_chunk))
-            current_chunk, current_len = [para], para_len
+        p_len = len(p) + 2
+        if length + p_len > max_chars and current:
+            chunks.append("\n\n".join(current))
+            current, length = [p], p_len
         else:
-            current_chunk.append(para)
-            current_len += para_len
-
-    if current_chunk:
-        chunks.append("\n\n".join(current_chunk))
+            current.append(p)
+            length += p_len
+    if current:
+        chunks.append("\n\n".join(current))
     return chunks
 
 
-def get_ent_colors() -> dict[str, str]:
-    """Return a consistent colour map for the model's entity labels."""
-    palette = [
-        "#e6194B", "#3cb44b", "#ffe119", "#ffd8b1", "#f58231", "#f032e6", "#42d4f4",
-    ]
+def ent_colors() -> dict[str, str]:
+    palette = ["#e6194B", "#3cb44b", "#ffe119", "#ffd8b1", "#f58231", "#f032e6", "#42d4f4"]
     labels = nlp.get_pipe("ner").labels
-    return {label: palette[i % len(palette)] for i, label in enumerate(labels)}
+    return {lbl: palette[i % len(palette)] for i, lbl in enumerate(labels)}
 
 
-def render_docs_html(docs: List[spacy.tokens.Doc], color_map: dict[str, str]) -> str:
-    """Concatenate displaCy HTML for *docs* into a single block."""
-    options = {"ents": list(color_map.keys()), "colors": color_map}
-    html_parts = [displacy.render(doc, style="ent", options=options) for doc in docs]
-    joined_html = "<br/><hr style='margin:2rem 0'/>".join(html_parts)
-    return f"<div style='padding:1rem'>{joined_html}</div>"
+def render_docs_html(docs: List[spacy.tokens.Doc]) -> str:
+    """Return concatenated displaCy HTML for a list of docs (full‑width container)."""
+    colors = ent_colors()
+    options = {"ents": list(colors.keys()), "colors": colors}
+    fragments = [displacy.render(d, style="ent", options=options) for d in docs]
+    body = "<br/><hr style='margin:2rem 0'/>".join(fragments)
+    # Wrap to guarantee full‑width but avoid overriding displaCy's own inline styles.
+    return f"<div style='padding:1rem; width:100%; box-sizing:border-box;'>{body}</div>"
 
 # -----------------------------------------------------------------------------
 # Main UI
@@ -106,45 +99,45 @@ def render_docs_html(docs: List[spacy.tokens.Doc], color_map: dict[str, str]) ->
 def main() -> None:
     st.title("Clinical Guideline NER with med7 🩺💊")
     st.markdown(
-        "Upload a **PDF** *or* paste text below, then click **Process document** to see "
-        "medication‑related entities highlighted."
+        "Upload a **PDF** *or* paste text, then click **Process document** to see entities highlighted."
     )
 
-    col_pdf, col_text = st.columns(2)
+    col_pdf, col_txt = st.columns(2)
     with col_pdf:
         pdf_file = st.file_uploader("PDF document", type=["pdf"])
-    with col_text:
-        text_input = st.text_area("…or paste raw text here", height=200, placeholder="Paste plain text …")
+    with col_txt:
+        pasted_text = st.text_area("…or paste raw text here", height=200, placeholder="Paste plain text …")
 
     if st.button("Process document", type="primary"):
         # ------------------------------------------------------------------
-        # Input handling
+        # Gather input
         # ------------------------------------------------------------------
         if pdf_file is not None:
             with st.spinner("Extracting text from PDF …"):
                 raw_text = extract_text_from_pdf_by_blocks(pdf_file.read())
         else:
-            raw_text = text_input.strip()
+            raw_text = pasted_text.strip()
 
         if not raw_text:
-            st.warning("Please upload a PDF or paste some text first.")
+            st.warning("Please upload a PDF or paste text first.")
             return
 
         # ------------------------------------------------------------------
-        # Chunking & NER
+        # NER processing
         # ------------------------------------------------------------------
-        chunks = chunk_paragraphs_by_char_limit(raw_text)
+        chunks = chunk_paragraphs(raw_text)
         docs: List[spacy.tokens.Doc] = []
-        for idx, chunk in enumerate(chunks, start=1):
-            with st.spinner(f"Running NER ({idx}/{len(chunks)}) …"):
+        for i, chunk in enumerate(chunks, 1):
+            with st.spinner(f"Running NER ({i}/{len(chunks)}) …"):
                 docs.append(nlp(chunk))
 
         # ------------------------------------------------------------------
-        # Display results (single full‑width block)
+                # ------------------------------------------------------------------
+                # ------------------------------------------------------------------
+        # Display results inline (page scrolls naturally)
         # ------------------------------------------------------------------
-        color_map = get_ent_colors()
         st.markdown("### Results")
-        st.components.v1.html(render_docs_html(docs, color_map), height=600, scrolling=True)
+        st.markdown(render_docs_html(docs), unsafe_allow_html=True)
 
         with st.expander("Raw text"):
             st.write(raw_text)
