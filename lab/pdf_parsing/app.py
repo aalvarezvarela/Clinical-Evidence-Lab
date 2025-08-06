@@ -2,12 +2,13 @@
 Streamlit App: Clinical Guideline NER with med7
 =============================================
 Upload a PDF *or* paste raw text. The app highlights medication‑related entities
-using spaCy's **en_core_med7_trf** model.
+using spaCy's **en_core_med7_trf** model and shows the original document and
+annotated text **in full‑width columns** for maximum readability.
 
 Run locally
 -----------
 ```bash
-pip install streamlit pymupdf spacy med7
+pip install streamlit pymupdf spacy med7 streamlit-pdf-viewer
 python -m spacy download en_core_med7_trf
 streamlit run streamlit_med7_app.py
 ```
@@ -19,17 +20,37 @@ import fitz  # PyMuPDF
 import streamlit as st
 import spacy
 from spacy import displacy
+from streamlit_pdf_viewer import pdf_viewer  # pdf.js‑based component
 from typing import List
 
 # -----------------------------------------------------------------------------
-# Streamlit page config & constants
+# Streamlit page config & global CSS tweaks
 # -----------------------------------------------------------------------------
 
 st.set_page_config(page_title="Clinical Guideline NER", layout="wide")
+
+# Stretch the central container to the full browser width
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 1rem;
+        padding-bottom: 1rem;
+        padding-left: 1rem;
+        padding-right: 1rem;
+        max-width: 100%;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 MAX_CHARS_PER_CHUNK = 25_000  # backend constant
+PDF_HEIGHT = 1100  # px – PDF pane height
+TEXT_HEIGHT = 1100  # px – annotated pane height (scrollable)
 
 # -----------------------------------------------------------------------------
-# Load med7 ONCE at startup (GPU if available)
+# Load med7 once (GPU if available)
 # -----------------------------------------------------------------------------
 
 @st.cache_resource(show_spinner="Loading med7 model …")
@@ -44,8 +65,8 @@ nlp = load_med7()
 # -----------------------------------------------------------------------------
 
 def extract_text_from_pdf_by_blocks(file_bytes: bytes) -> str:
-    """Extract block‑wise text from a PDF."""
-    all_text: List[str] = []
+    """Extract block‑wise text from a PDF and preserve paragraph breaks."""
+    paragraphs: List[str] = []
     with fitz.open(stream=file_bytes, filetype="pdf") as doc:
         for page in doc:
             blocks = page.get_text("blocks")
@@ -54,8 +75,8 @@ def extract_text_from_pdf_by_blocks(file_bytes: bytes) -> str:
                 txt = block[4].strip()
                 if txt:
                     page_paragraphs.append(txt.replace("\n", " "))
-            all_text.append("\n\n".join(page_paragraphs))
-    return "\n\n".join(all_text)
+            paragraphs.append("\n\n".join(page_paragraphs))
+    return "\n\n".join(paragraphs)
 
 
 def chunk_paragraphs(text: str, *, max_chars: int = MAX_CHARS_PER_CHUNK) -> List[str]:
@@ -78,19 +99,23 @@ def chunk_paragraphs(text: str, *, max_chars: int = MAX_CHARS_PER_CHUNK) -> List
 
 
 def ent_colors() -> dict[str, str]:
-    palette = ["#e6194B", "#3cb44b", "#ffe119", "#ffd8b1", "#f58231", "#f032e6", "#42d4f4"]
+    palette = [
+        "#e6194B", "#3cb44b", "#ffe119", "#ffd8b1", "#f58231", "#f032e6", "#42d4f4",
+    ]
     labels = nlp.get_pipe("ner").labels
     return {lbl: palette[i % len(palette)] for i, lbl in enumerate(labels)}
 
 
 def render_docs_html(docs: List[spacy.tokens.Doc]) -> str:
-    """Return concatenated displaCy HTML for a list of docs (full‑width container)."""
+    """Return concatenated displaCy HTML for docs."""
     colors = ent_colors()
     options = {"ents": list(colors.keys()), "colors": colors}
     fragments = [displacy.render(d, style="ent", options=options) for d in docs]
     body = "<br/><hr style='margin:2rem 0'/>".join(fragments)
-    # Wrap to guarantee full‑width but avoid overriding displaCy's own inline styles.
-    return f"<div style='padding:1rem; width:100%; box-sizing:border-box;'>{body}</div>"
+    return (
+        "<div style='padding:1rem; width:100%; box-sizing:border-box; line-height:1.6; font-size:1rem;'>"
+        + body + "</div>"
+    )
 
 # -----------------------------------------------------------------------------
 # Main UI
@@ -99,22 +124,26 @@ def render_docs_html(docs: List[spacy.tokens.Doc]) -> str:
 def main() -> None:
     st.title("Clinical Guideline NER with med7 🩺💊")
     st.markdown(
-        "Upload a **PDF** *or* paste text, then click **Process document** to see entities highlighted."
+        "Upload a **PDF** *or* paste text, then click **Process document** to see entity highlights."
     )
 
     col_pdf, col_txt = st.columns(2)
     with col_pdf:
-        pdf_file = st.file_uploader("PDF document", type=["pdf"])
+        uploaded_pdf = st.file_uploader("PDF document", type=["pdf"])
     with col_txt:
-        pasted_text = st.text_area("…or paste raw text here", height=200, placeholder="Paste plain text …")
+        pasted_text = st.text_area(
+            "…or paste raw text here", height=200, placeholder="Paste plain text …"
+        )
 
     if st.button("Process document", type="primary"):
-        # ------------------------------------------------------------------
+        # --------------------------------------------------------------
         # Gather input
-        # ------------------------------------------------------------------
-        if pdf_file is not None:
+        # --------------------------------------------------------------
+        pdf_bytes: bytes | None = None
+        if uploaded_pdf is not None:
+            pdf_bytes = uploaded_pdf.read()
             with st.spinner("Extracting text from PDF …"):
-                raw_text = extract_text_from_pdf_by_blocks(pdf_file.read())
+                raw_text = extract_text_from_pdf_by_blocks(pdf_bytes)
         else:
             raw_text = pasted_text.strip()
 
@@ -122,24 +151,40 @@ def main() -> None:
             st.warning("Please upload a PDF or paste text first.")
             return
 
-        # ------------------------------------------------------------------
+        # --------------------------------------------------------------
         # NER processing
-        # ------------------------------------------------------------------
+        # --------------------------------------------------------------
         chunks = chunk_paragraphs(raw_text)
         docs: List[spacy.tokens.Doc] = []
         for i, chunk in enumerate(chunks, 1):
             with st.spinner(f"Running NER ({i}/{len(chunks)}) …"):
                 docs.append(nlp(chunk))
 
-        # ------------------------------------------------------------------
-                # ------------------------------------------------------------------
-                # ------------------------------------------------------------------
-        # Display results inline (page scrolls naturally)
-        # ------------------------------------------------------------------
-        st.markdown("### Results")
-        st.markdown(render_docs_html(docs), unsafe_allow_html=True)
+        # --------------------------------------------------------------
+        # Full‑width side‑by‑side display
+        # --------------------------------------------------------------
+        pdf_col, text_col = st.columns([4, 8])  # PDF 33%, Text 67%
 
-        with st.expander("Raw text"):
+        with pdf_col:
+            st.markdown("#### Original PDF")
+            if pdf_bytes is not None:
+                pdf_viewer(pdf_bytes, width="100%", height=PDF_HEIGHT)
+            else:
+                st.info("No PDF uploaded — showing pasted text only.")
+                st.markdown(
+                    f"<div style='white-space:pre-wrap'>{raw_text}</div>", unsafe_allow_html=True
+                )
+
+        with text_col:
+            st.markdown("#### Annotated Text")
+            scroll_html = (
+                f"<div style='height:{TEXT_HEIGHT}px; overflow:auto;'>"
+                f"{render_docs_html(docs)}</div>"
+            )
+            st.markdown(scroll_html, unsafe_allow_html=True)
+
+        # Optional raw text
+        with st.expander("Raw extracted text"):
             st.write(raw_text)
 
 
