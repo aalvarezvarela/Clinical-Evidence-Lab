@@ -28,20 +28,17 @@ from streamlit_pdf_viewer import pdf_viewer  # pdf.js‑based component
 from typing import List
 import dotenv
 import sys
+import gc
+import torch
+import cupy as cp
 
 dotenv.load_dotenv()
 
 REPO_PATH = os.getenv("REPO_PATH", ".")
 sys.path.append(os.path.join(REPO_PATH))
 
-REPO_PATH = os.getenv("REPO_PATH", ".")
 
-# ---------------------------------------------------------
-# gpu_utils.py  – put this near the top of your script
-# ---------------------------------------------------------
-import gc
-import torch
-import cupy as cp
+from lab.utils.streamlit_utils import password_gate
 
 def clear_gpu_memory() -> None:
     """
@@ -65,11 +62,7 @@ def clear_gpu_memory() -> None:
 
 clear_gpu_memory()
 
-# -----------------------------------------------------------------------------
-# Streamlit page config & global CSS tweaks
-# -----------------------------------------------------------------------------
-
-
+password_gate()
 
 @st.spinner("🔌 Loading med7 model onto GPU …")
 def get_med7():
