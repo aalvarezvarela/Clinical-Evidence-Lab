@@ -18,8 +18,8 @@ REPO_PATH = os.getenv("REPO_PATH") or "."
 sys.path.append(REPO_PATH)
 from src.rerankers.QwenReranker import QwenReranker
 
-DB_PATH     = "all_abstracts_chroma_db"
-# DB_PATH = "2021_2025_chroma"
+# DB_PATH     = "all_abstracts_chroma_db"
+DB_PATH = "2013_2025_chroma"
 DEVICE      = "cpu"            # change to "cuda" if you have a GPU
 TOP_SHOW    = 15
 CANDS_CE    = 150              # docs passed from vector search to CE stage
@@ -168,8 +168,8 @@ with st.sidebar:
     embed_choice = st.selectbox("Embedding model", EMBED_OPTIONS, index=0)
     ce_choice    = st.selectbox("Cross‑Encoder", CE_OPTIONS, index=0)
     use_summary_4  = st.checkbox("Show bibliography summary (GPT‑4.1)", value=True)
-    use_summary_o1 = st.checkbox("Show bibliography summary (GPT‑o1)", value=True)
-    use_llm      = st.checkbox("Enable Qwen‑LLM reranker", value=False)
+    use_summary_o1 = st.checkbox("Show bibliography summary (GPT‑o1)", value=False)
+    use_llm      = st.checkbox("Enable Qwen‑LLM reranker", value=True)
 
 
 
