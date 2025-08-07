@@ -10,11 +10,12 @@ charset-normalizer==3.4.2
 click==8.2.1
 comm==0.2.3
 confection==0.1.5
+cupy-cuda12x==13.5.1
 cymem==2.0.11
 debugpy==1.8.15
 decorator==5.2.1
 dotenv==0.9.9
-en-core-med7-lg @ https://huggingface.co/kormilitzin/en_core_med7_lg/resolve/main/en_core_med7_lg-any-py3-none-any.whl#sha256=2c8ce371b7ee8b3c42cce7c05031ab165e6e88cc3ed136797eb3c492af96001f
+# en-core-med7-lg @ https://huggingface.co/kormilitzin/en_core_med7_lg/resolve/main/en_core_med7_lg-any-py3-none-any.whl#sha256=2c8ce371b7ee8b3c42cce7c05031ab165e6e88cc3ed136797eb3c492af96001f
 en-core-med7-trf @ https://huggingface.co/kormilitzin/en_core_med7_trf/resolve/main/en_core_med7_trf-any-py3-none-any.whl#sha256=a3e0f27b7379e0fa26d9b23b63f7d24154208ff3fdd04796da4e4bc9c01a6e01
 executing==2.2.0
 filelock==3.18.0

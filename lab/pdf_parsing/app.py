@@ -16,16 +16,74 @@ streamlit run streamlit_med7_app.py
 
 from __future__ import annotations
 
+import os
+
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+
 import fitz  # PyMuPDF
 import streamlit as st
 import spacy
 from spacy import displacy
 from streamlit_pdf_viewer import pdf_viewer  # pdf.js‑based component
 from typing import List
+import dotenv
+import sys
+
+dotenv.load_dotenv()
+
+REPO_PATH = os.getenv("REPO_PATH", ".")
+sys.path.append(os.path.join(REPO_PATH))
+
+REPO_PATH = os.getenv("REPO_PATH", ".")
+
+# ---------------------------------------------------------
+# gpu_utils.py  – put this near the top of your script
+# ---------------------------------------------------------
+import gc
+import torch
+import cupy as cp
+
+def clear_gpu_memory() -> None:
+    """
+    Frees as much GPU/CPU memory as possible.
+
+    * torch.cuda.empty_cache(): releases un-referenced PyTorch tensors
+    * cp.get_default_memory_pool().free_all_blocks(): releases CuPy buffers
+    * gc.collect(): triggers the Python garbage collector
+    """
+    torch.cuda.empty_cache()
+
+    try:
+        cp.get_default_memory_pool().free_all_blocks()
+        # optional but nice: make sure all kernels are done
+        cp.cuda.Device().synchronize()
+    except Exception:
+        # CuPy not in use / CPU-only box → just ignore
+        pass
+
+    gc.collect()
+
+clear_gpu_memory()
 
 # -----------------------------------------------------------------------------
 # Streamlit page config & global CSS tweaks
 # -----------------------------------------------------------------------------
+
+
+
+@st.spinner("🔌 Loading med7 model onto GPU …")
+def get_med7():
+    
+    try:
+        spacy.require_gpu(0)          # forces GPU 0 and raises if not available
+        return spacy.load("en_core_med7_trf")
+    
+    except Exception as e:
+        st.error(f"Failed to load med7 model: {e}")
+        st.info("GPU temporarily unavailable... Loading into CPU. It will take longer to process.")
+        spacy.require_cpu()           # fallback to CPU if GPU is not available
+        return spacy.load("en_core_med7_trf")
+
 
 st.set_page_config(page_title="Clinical Guideline NER", layout="wide")
 
@@ -53,12 +111,12 @@ TEXT_HEIGHT = 1100  # px – annotated pane height (scrollable)
 # Load med7 once (GPU if available)
 # -----------------------------------------------------------------------------
 
-@st.cache_resource(show_spinner="Loading med7 model …")
-def load_med7():
-    spacy.prefer_gpu()
-    return spacy.load("en_core_med7_trf")
+# @st.cache_resource(show_spinner="Loading med7 model …")
+# def load_med7():
+#     spacy.require_gpu()
+#     return spacy.load("en_core_med7_trf")
 
-nlp = load_med7()
+# med7 = load_med7()
 
 # -----------------------------------------------------------------------------
 # Helper functions
@@ -98,17 +156,17 @@ def chunk_paragraphs(text: str, *, max_chars: int = MAX_CHARS_PER_CHUNK) -> List
     return chunks
 
 
-def ent_colors() -> dict[str, str]:
+def ent_colors(med7) -> dict[str, str]:
     palette = [
         "#e6194B", "#3cb44b", "#ffe119", "#ffd8b1", "#f58231", "#f032e6", "#42d4f4",
     ]
-    labels = nlp.get_pipe("ner").labels
+    labels = med7.get_pipe("ner").labels
     return {lbl: palette[i % len(palette)] for i, lbl in enumerate(labels)}
 
 
-def render_docs_html(docs: List[spacy.tokens.Doc]) -> str:
+def render_docs_html(docs: List[spacy.tokens.Doc], med7) -> str:
     """Return concatenated displaCy HTML for docs."""
-    colors = ent_colors()
+    colors = ent_colors(med7)
     options = {"ents": list(colors.keys()), "colors": colors}
     fragments = [displacy.render(d, style="ent", options=options) for d in docs]
     body = "<br/><hr style='margin:2rem 0'/>".join(fragments)
@@ -121,7 +179,10 @@ def render_docs_html(docs: List[spacy.tokens.Doc]) -> str:
 # Main UI
 # -----------------------------------------------------------------------------
 
+
 def main() -> None:
+    # # inside main()
+   
     st.title("Clinical Guideline NER with med7 🩺💊")
     st.markdown(
         "Upload a **PDF** *or* paste text, then click **Process document** to see entity highlights."
@@ -130,12 +191,15 @@ def main() -> None:
     col_pdf, col_txt = st.columns(2)
     with col_pdf:
         uploaded_pdf = st.file_uploader("PDF document", type=["pdf"])
+        use_sample = st.checkbox("Use sample PDF (Pain Management for In-Office Uterine and Cervical Procedures)", value=False)
+
     with col_txt:
         pasted_text = st.text_area(
             "…or paste raw text here", height=200, placeholder="Paste plain text …"
         )
 
     if st.button("Process document", type="primary"):
+        med7 = get_med7()
         # --------------------------------------------------------------
         # Gather input
         # --------------------------------------------------------------
@@ -144,6 +208,15 @@ def main() -> None:
             pdf_bytes = uploaded_pdf.read()
             with st.spinner("Extracting text from PDF …"):
                 raw_text = extract_text_from_pdf_by_blocks(pdf_bytes)
+        
+        elif use_sample:
+            # Load your sample PDF from disk
+            sample_path = f"{REPO_PATH}/data/clinical_guidelines/test_guideline.pdf"  # or "samples/sample.pdf"
+            with open(sample_path, "rb") as f:
+                pdf_bytes = f.read()
+            with st.spinner("Extracting text from sample PDF …"):
+                raw_text = extract_text_from_pdf_by_blocks(pdf_bytes)
+        
         else:
             raw_text = pasted_text.strip()
 
@@ -158,7 +231,7 @@ def main() -> None:
         docs: List[spacy.tokens.Doc] = []
         for i, chunk in enumerate(chunks, 1):
             with st.spinner(f"Running NER ({i}/{len(chunks)}) …"):
-                docs.append(nlp(chunk))
+                docs.append(med7(chunk))
 
         # --------------------------------------------------------------
         # Full‑width side‑by‑side display
@@ -179,13 +252,16 @@ def main() -> None:
             st.markdown("#### Annotated Text")
             scroll_html = (
                 f"<div style='height:{TEXT_HEIGHT}px; overflow:auto;'>"
-                f"{render_docs_html(docs)}</div>"
+                f"{render_docs_html(docs, med7)}</div>"
             )
             st.markdown(scroll_html, unsafe_allow_html=True)
 
         # Optional raw text
         with st.expander("Raw extracted text"):
             st.write(raw_text)
+        # Clear GPU memory after processing
+        del med7        # drop model weights first
+        clear_gpu_memory()
 
 
 if __name__ == "__main__":
