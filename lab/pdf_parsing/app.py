@@ -52,7 +52,6 @@ def clear_gpu_memory() -> None:
 
     try:
         cp.get_default_memory_pool().free_all_blocks()
-        # optional but nice: make sure all kernels are done
         cp.cuda.Device().synchronize()
     except Exception:
         # CuPy not in use / CPU-only box → just ignore
@@ -62,7 +61,7 @@ def clear_gpu_memory() -> None:
 
 clear_gpu_memory()
 
-password_gate()
+password_gate("Biomedical NER Demo")
 
 @st.spinner("🔌 Loading med7 model onto GPU …")
 def get_med7():
