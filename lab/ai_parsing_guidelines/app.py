@@ -4,6 +4,8 @@ import os
 import tempfile
 from dotenv import load_dotenv
 from utils import system_msg, user_msg, get_openai_json_schema
+from utils import ClinicalGuidelineDrug, ClinicalGuidelineExtraction
+
 
 # Load environment variables
 load_dotenv()
@@ -18,6 +20,11 @@ from src.prompts.Prompt import Prompt
 st.set_page_config(page_title="Clinical Guideline Extractor", layout="wide")
 st.title("Clinical Guideline Extraction App")
 
+
+# --- Page Range Selection ---
+st.markdown("**Only 10 pages will be processed.**")
+start_page = st.number_input("Select starting page:", min_value=1, value=1, step=1)
+page_range = (int(start_page), int(start_page)+10)
 
 # --- Sample PDF Option ---
 use_sample = st.checkbox("Use sample PDF from computer")
@@ -35,7 +42,6 @@ else:
             pdf_path = tmp_file.name
         st.success(f"PDF uploaded: {uploaded_file.name}")
 
-
 if not pdf_path:
     st.info("Please upload a PDF or select the sample PDF to begin.")
     st.stop()
@@ -44,9 +50,9 @@ if not pdf_path:
 all_models = [
     "deepseek-chat",
     "gpt-5",
+    # "gpt-4.1-2025-04-14",
+    "o3",
     "deepseek-reasoner",
-    "gpt-4.1-2025-04-14",
-    "o3"
 ]
 
 with st.container():
@@ -70,62 +76,50 @@ run_extraction = st.button("Run Extraction")
 if run_extraction:
     # --- PDF to Markdown Conversion ---
     try:
-        with st.spinner("Converting PDF to Markdown... Might take a minute or two."):
+        with st.spinner(f"Converting PDF pages {page_range[0]+1} to {page_range[-1]+1} to Markdown... Might take a minute or two."):
             from docling.document_converter import DocumentConverter
             converter = DocumentConverter()
-            result = converter.convert(pdf_path, page_range=(1,5))
+            result = converter.convert(pdf_path, page_range=page_range)
             md_text = result.document.export_to_markdown()
     except Exception as e:
         st.error(f"Error converting PDF: {e}")
         st.stop()
 
     st.markdown("## Extraction Results")
-    cols = st.columns(len(selected_models))
 
-    for i, model in enumerate(selected_models):
-        with cols[i]:
-            st.markdown(f"### {model}")
-            prompt = Prompt(system_msg, user_msg)
-            with st.spinner(f"Extracting with {model}..."):
-                try:
-                    answer = get_openai_json_schema(prompt, md_text, model=model)
-                    # Parse JSON from answer
-                    import json
-                    import pandas as pd
-                    start = answer.find('{')
-                    end = answer.rfind('}')
-                    parsed = None
-                    if start != -1 and end != -1 and end > start:
+    for model in selected_models:
+        st.markdown(f"### {model}")
+        prompt = Prompt(system_msg, user_msg)
+        with st.spinner(f"Extracting with {model}..."):
+            try:
+                answer = get_openai_json_schema(prompt, md_text, model=model)
+                import json
+                import pandas as pd
+                start = answer.find('{')
+                end = answer.rfind('}')
+                parsed = None
+                if start != -1 and end != -1 and end > start:
+                    try:
                         try:
-                            try:
-                                parsed = json.loads(answer[start:end+1])
-                            except Exception as e:
-                                parsed = ast.literal_eval(answer[start:end+1])
-                          
-                            # --- Fill missing fields with empty values ---
-                            # Get all fields from ClinicalGuidelineDrug and ClinicalGuidelineExtraction
-                            from utils import ClinicalGuidelineDrug, ClinicalGuidelineExtraction
-                            drug_fields = list(ClinicalGuidelineDrug.model_fields.keys())
-                            extraction_fields = list(ClinicalGuidelineExtraction.model_fields.keys())
-                            # Fill missing fields in extraction
-                            for field in extraction_fields:
-                                if field not in parsed:
-                                    parsed[field] = ""
-                            # Fill missing fields in each drug
-                            drugs = parsed.get("mentioned_drugs", [])
-                            filled_drugs = []
-                            for drug in drugs:
-                                filled_drug = {f: drug.get(f, "") for f in drug_fields}
-                                filled_drugs.append(filled_drug)
-                            # Create DataFrame
-                            df = pd.DataFrame(filled_drugs)
-                            st.dataframe(df, use_container_width=True)
-                        
+                            parsed = json.loads(answer[start:end+1])
                         except Exception as e:
-                            st.warning(f"Could not parse JSON or create table: {e}")
-                
-                except Exception as e:
-                    st.error(f"Error with {model}: {e}")
+                            parsed = ast.literal_eval(answer[start:end+1])
+                        drug_fields = list(ClinicalGuidelineDrug.model_fields.keys())
+                        extraction_fields = list(ClinicalGuidelineExtraction.model_fields.keys())
+                        for field in extraction_fields:
+                            if field not in parsed:
+                                parsed[field] = ""
+                        drugs = parsed.get("mentioned_drugs", [])
+                        filled_drugs = []
+                        for drug in drugs:
+                            filled_drug = {f: drug.get(f, "") for f in drug_fields}
+                            filled_drugs.append(filled_drug)
+                        df = pd.DataFrame(filled_drugs)
+                        st.dataframe(df, use_container_width=True)
+                    except Exception as e:
+                        st.warning(f"Could not parse JSON or create table: {e}")
+            except Exception as e:
+                st.error(f"Error with {model}: {e}")
 
     st.markdown("---")
     st.caption("Upload a new PDF to update the results.")
