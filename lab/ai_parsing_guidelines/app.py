@@ -16,6 +16,9 @@ REPO_PATH = os.getenv("REPO_PATH")
 import sys
 sys.path.append(REPO_PATH)
 from src.prompts.Prompt import Prompt
+from lab.utils.streamlit_utils import password_gate
+
+password_gate(title = "Clinical Guideline Extraction App")
 
 st.set_page_config(page_title="Clinical Guideline Extractor", layout="wide")
 st.title("Clinical Guideline Extraction App")
@@ -27,23 +30,23 @@ start_page = st.number_input("Select starting page:", min_value=1, value=1, step
 page_range = (int(start_page), int(start_page)+10)
 
 # --- Sample PDF Option ---
-use_sample = st.checkbox("Use sample PDF from computer")
+use_sample = st.checkbox("📂 Use sample PDF from computer")
 sample_pdf_path = f"{REPO_PATH}/data/clinical_guidelines/test_guideline.pdf"
 
 pdf_path = None
 if use_sample:
     pdf_path = os.path.abspath(sample_pdf_path)
-    st.success(f"Using sample PDF: {pdf_path}")
+    st.success(f"✅ Using sample PDF: {pdf_path}")
 else:
-    uploaded_file = st.file_uploader("Upload a clinical guideline PDF", type=["pdf"])
+    uploaded_file = st.file_uploader("⬆️ Upload a clinical guideline PDF", type=["pdf"])
     if uploaded_file:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
             tmp_file.write(uploaded_file.read())
             pdf_path = tmp_file.name
-        st.success(f"PDF uploaded: {uploaded_file.name}")
+        st.success(f"✅ PDF uploaded: {uploaded_file.name}")
 
 if not pdf_path:
-    st.info("Please upload a PDF or select the sample PDF to begin.")
+    st.info("ℹ️ Please upload a PDF or select the sample PDF to begin.")
     st.stop()
 
 # --- Model Selection ---
@@ -58,7 +61,7 @@ all_models = [
 with st.container():
     st.markdown("<style>.small-select label, .small-select div {font-size: 14px !important;}</style>", unsafe_allow_html=True)
     selected_models = st.multiselect(
-        "Select models:",
+        "🤖 Select models:",
         options=all_models,
         default=["deepseek-chat"],
         key="model_select",
@@ -67,25 +70,25 @@ with st.container():
     )
 
 if not selected_models:
-    st.warning("Please select at least one model.")
+    st.warning("⚠️ Please select at least one model.")
     st.stop()
 
 # --- Run Button ---
-run_extraction = st.button("Run Extraction")
+run_extraction = st.button("🚀 Run Extraction")
 
 if run_extraction:
     # --- PDF to Markdown Conversion ---
     try:
-        with st.spinner(f"Converting PDF pages {page_range[0]+1} to {page_range[-1]+1} to Markdown... Might take a minute or two."):
+        with st.spinner(f"🔄 Converting PDF pages {page_range[0]} to {page_range[-1]} to Markdown... Might take a minute or two."):
             from docling.document_converter import DocumentConverter
             converter = DocumentConverter()
             result = converter.convert(pdf_path, page_range=page_range)
             md_text = result.document.export_to_markdown()
     except Exception as e:
-        st.error(f"Error converting PDF: {e}")
+        st.error(f"❌ Error converting PDF: {e}")
         st.stop()
 
-    st.markdown("## Extraction Results")
+    st.markdown("## 🧠 Extraction Results")
 
     for model in selected_models:
         st.markdown(f"### {model}")
