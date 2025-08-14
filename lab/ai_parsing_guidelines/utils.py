@@ -71,6 +71,8 @@ class MonitoringRule(BaseModel):
 
 
 class ClinicalGuidelineDrug(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Core Treatment Details
     drug_name: str = Field(
         ...,
@@ -258,11 +260,13 @@ class ClinicalGuidelineDrug(BaseModel):
 
 
 class ClinicalGuidelineExtraction(BaseModel):
-    guideline_source: Optional[str] = Field(
+    model_config = ConfigDict(extra="forbid")
+
+    guideline_source: str = Field(
         None,
         description="Name of the organization that issued the guideline (e.g., 'NCCN', 'ESMO', 'ASCO')."
     )
-    guideline_version: Optional[str] = Field(
+    guideline_version: str = Field(
         None,
         description="Date, version, or year of the guideline if provided (e.g., 'v2.2024', 'March 2023')."
     )
@@ -270,6 +274,7 @@ class ClinicalGuidelineExtraction(BaseModel):
         ...,
         description="List of all drugs recommended in the guideline, each as a separate entry (even if part of the same combination)."
     )
+
 
 system_msg = """
 You are an information-extraction model designed to extract structured clinical guidance from a single guideline document. The guideline has been converted from PDF to Markdown. Work strictly with the text provided—do not rely on external knowledge. 
