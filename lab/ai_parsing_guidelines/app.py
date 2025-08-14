@@ -3,7 +3,7 @@ import ast
 import os
 import tempfile
 from dotenv import load_dotenv
-from utils import system_msg, user_msg, get_openai_json_schema
+from utils import system_msg, user_msg, get_openai_json_schema, _to_cell
 from utils import ClinicalGuidelineDrug, ClinicalGuidelineExtraction
 
 
@@ -30,13 +30,14 @@ start_page = st.number_input("Select starting page:", min_value=1, value=1, step
 page_range = (int(start_page), int(start_page)+10)
 
 # --- Sample PDF Option ---
-use_sample = st.checkbox("📂 Use sample PDF from computer")
-sample_pdf_path = f"{REPO_PATH}/data/clinical_guidelines/test_guideline.pdf"
+use_sample = st.checkbox("📂 Use sample PDF (Thyroid Carcinoma)")
+sample_pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
 
 pdf_path = None
 if use_sample:
     pdf_path = os.path.abspath(sample_pdf_path)
     st.success(f"✅ Using sample PDF: {pdf_path}")
+
 else:
     uploaded_file = st.file_uploader("⬆️ Upload a clinical guideline PDF", type=["pdf"])
     if uploaded_file:
@@ -51,10 +52,10 @@ if not pdf_path:
 
 # --- Model Selection ---
 all_models = [
-    "deepseek-chat",
     "gpt-5",
+    "deepseek-chat",
     # "gpt-4.1-2025-04-14",
-    "o3",
+    # "o3",
     "deepseek-reasoner",
 ]
 
@@ -63,7 +64,7 @@ with st.container():
     selected_models = st.multiselect(
         "🤖 Select models:",
         options=all_models,
-        default=["deepseek-chat"],
+        default=["gpt-5"],
         key="model_select",
         help="Choose which models to use for extraction.",
         # No direct size param, but we can style with CSS
@@ -115,8 +116,9 @@ if run_extraction:
                         drugs = parsed.get("mentioned_drugs", [])
                         filled_drugs = []
                         for drug in drugs:
-                            filled_drug = {f: drug.get(f, "") for f in drug_fields}
-                            filled_drugs.append(filled_drug)
+                            row = {f: _to_cell(drug.get(f, "")) for f in drug_fields}
+                            row["llm_model"] = model  # handy to compare models side by side
+                            filled_drugs.append(row)
                         df = pd.DataFrame(filled_drugs)
                         st.dataframe(df, use_container_width=True)
                     except Exception as e:

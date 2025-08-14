@@ -1,9 +1,74 @@
 from __future__ import annotations
-from typing import get_origin, get_args, Union, Optional, List
-from pydantic import BaseModel, Field
+from typing import get_origin, get_args, Union, Optional, List, Literal
+from pydantic import BaseModel, Field, HttpUrl, ConfigDict
 from openai import OpenAI
 import json
 import os
+
+
+ActionEnum = Literal[
+    "RECOMMEND", "CONSIDER", "AVOID", "CONTRAINDICATED", "DOSE_REDUCE", "HOLD"
+]
+
+LineOfTherapyEnum = Literal[
+    "NEOADJUVANT", "ADJUVANT", "1L", "2L", "SALVAGE", "MAINTENANCE", "PALLIATIVE"
+]
+
+RouteEnum = Literal["IV", "IM", "SC", "PO", "PR", "IT", "INH", "TOP", "OPH", "TD"]
+
+class AtomicRule(BaseModel):
+    """
+    Atomic rule encoded as (feature, comparator, value) -> action.
+    Examples:
+      eGFR < 30 mL/min/1.73m² -> AVOID
+      Child-Pugh = C -> CONTRAINDICATED
+      HLA-B*57:01 present -> AVOID
+      with strong CYP3A4 inhibitors present -> AVOID
+      QTc >= 500 ms -> HOLD
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    feature: str = Field(..., description="Clinical feature, lab, genotype, comorbidity, or interacting agent/class.")
+    comparator: Literal["<", "<=", "=", ">=", ">", "∈", "≠", "present", "absent", "contains", "not_contains"] = Field(
+        ..., description="Use present or absent when no numeric threshold is involved."
+    )
+    value: Optional[str] = Field(
+        None, description="Threshold or category with units when applicable. Null if comparator is present or absent."
+    )
+    action: ActionEnum = Field(..., description=f"Action to take when the condition holds. Possible values are {list(ActionEnum)}")
+    note: Optional[str] = Field(
+        None, description="Short clarifying note quoted or minimally edited from the guideline."
+    )
+
+class MonitoringRule(BaseModel):
+    """
+    Monitoring encoded as a test plus cadence, with optional threshold-driven action.
+    Example:
+      test=CBC, cadence=weekly, threshold_rule=(ANC < 1.0, HOLD)
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    test: str = Field(..., description="Name of test to monitor, for example CBC, ECG, LFTs.")
+    cadence: Optional[str] = Field(None, description="Cadence, for example weekly, every cycle, baseline then q3 months.")
+    threshold_rule: Optional[AtomicRule] = Field(
+        None, description="Optional atomic rule that triggers an action at a threshold."
+    )
+
+# class Evidence(BaseModel):
+#     """
+#     Evidence block required for every record.
+#     Quote must be verbatim from the stated page of the given source and version.
+#     """
+#     model_config = ConfigDict(extra="forbid")
+
+#     quote: str = Field(..., description="Verbatim quote supporting the extracted values.")
+#     page: Union[int, List[int]] = Field(..., description="Page number or numbers within the source PDF.")
+#     guideline_source: str = Field(..., description="Society or publisher, for example ACOG, CDC, ACC/AHA.")
+#     guideline_version: str = Field(..., description="Version identifier or publication date string.")
+#     source_pdf: HttpUrl = Field(..., description="Direct URL to the guideline PDF if available.")
+#     section: Optional[str] = Field(None, description="Optional section or heading label.")
+
+
 
 class ClinicalGuidelineDrug(BaseModel):
     # Core Treatment Details
@@ -16,15 +81,14 @@ class ClinicalGuidelineDrug(BaseModel):
             "Use the **generic name** whenever possible. Example: 'trastuzumab'"
         )
     )
-    in_combination_with: Optional[str] = Field(
-        None,
+    in_combination_with: Optional[List[str]] = Field(
+        default=None,
         description=(
-            "Other drug(s) this drug is explicitly recommended to be used with, as part of a combination therapy. "
-            "List them in the same format as `drug_name`, using generic names only. "
-            "Use ' + ' to separate multiple drugs. Example: 'pertuzumab + docetaxel'. "
-            "Leave empty if no combination is mentioned."
-        )
+            "Partners in combination therapy as a list of generic names only. format it as a python list."
+            "Example: ['pertuzumab', 'docetaxel']."
+        ),
     )
+
     indication: Optional[str] = Field(
         None,
         description="The condition or disease for which this drug is recommended (e.g., 'HER2+ breast cancer')."
@@ -35,7 +99,10 @@ class ClinicalGuidelineDrug(BaseModel):
     )
     dose_strength: Optional[str] = Field(
         None,
-        description="Dose strength and unit (e.g., '500 mg', '50 mg/m²'). Exclude frequency or duration."
+        description="Dose strength without units (e.g., '500', '50')."
+    )
+    dose_strength_unit: Optional[str] = Field(
+        None, description="Unit of the dose strength (e.g., 'mg', 'mg/m²')."
     )
     dose_frequency: Optional[str] = Field(
         None,
@@ -61,9 +128,8 @@ class ClinicalGuidelineDrug(BaseModel):
         None,
         description="Special instructions for administration (e.g., 'take with food', 'infuse over 60 minutes')."
     )
-    action_intent: Optional[str] = Field(
-        None,
-        description="Nature of the recommendation (e.g., 'recommended', 'optional', 'not recommended')."
+    action: ActionEnum = Field(
+        ..., description="Normalized action enum for this rule."
     )
     strength_of_recommendation: Optional[str] = Field(
         None,
@@ -75,66 +141,48 @@ class ClinicalGuidelineDrug(BaseModel):
     )
 
     # Safety and Special Populations
-    renal_adjustment: Optional[str] = Field(
-        None,
-        description="Recommendations for dose adjustment in patients with renal impairment."
+    renal_adjustment_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic renal rules, for example eGFR < 30 -> AVOID."
     )
-    hepatic_adjustment: Optional[str] = Field(
-        None,
-        description="Recommendations for dose adjustment in patients with hepatic (liver) impairment."
+    hepatic_adjustment_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic hepatic rules, for example Child-Pugh = C -> CONTRAINDICATED."
     )
-    contraindications: Optional[str] = Field(
-        None,
-        description="Major contraindications or situations where the drug should not be used."
+    pharmacogenomic_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic PGx rules, for example HLA-B*57:01 present -> AVOID."
     )
-    comorbidity_conditions: Optional[str] = Field(
-        None,
-        description="Comorbidities requiring caution or avoidance (e.g., 'heart failure', 'G6PD deficiency')."
+    pregnancy_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic rules specific to pregnancy contexts."
     )
-    pregnancy_use: Optional[str] = Field(
-        None,
-        description="Guidance on use during pregnancy (e.g., 'contraindicated in pregnancy')."
+    race_ethnicity_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic rules specific to race or ancestry contexts."
     )
-    lactation_use: Optional[str] = Field(
-        None,
-        description="Guidance on use during breastfeeding (e.g., 'not recommended during lactation')."
+    contraindication_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic absolute or relative contraindications."
     )
-    age_restrictions: Optional[str] = Field(
-        None,
-        description="Age-related restrictions or considerations (e.g., 'approved only for adults')."
+    comorbidity_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic cautions or exclusions tied to comorbid conditions."
     )
-    race_ethnicity_considerations: Optional[str] = Field(
-        None,
-        description="Specific guidance based on race or ethnicity (e.g., genetic testing in East Asian populations)."
+    interaction_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic interactions including drugs and foods, for example with strong CYP3A4 inhibitors present -> AVOID."
     )
-    pharmacogenomics: Optional[str] = Field(
-        None,
-        description="Pharmacogenomic requirements (e.g., 'test for HLA-B*5701', 'CYP2D6 metabolizer status')."
+    monitoring_rules: Optional[List[MonitoringRule]] = Field(
+        None, description="MonitoringRule schema with monitoring instructions with optional threshold-triggered actions."
     )
-    qt_prolongation_risk: Optional[str] = Field(
-        None,
-        description="QT prolongation risk and monitoring requirements if stated."
+    vaccination_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic vaccine related rules, for example live vaccines present -> AVOID."
     )
-    monitoring_parameters: Optional[str] = Field(
-        None,
-        description="Required monitoring during treatment (e.g., 'LFTs every cycle', 'baseline ECG')."
+    qt_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing atomic QT-related rules, for example QTc >= 500 ms -> HOLD."
     )
-    vaccination_considerations: Optional[str] = Field(
-        None,
-        description="Vaccine guidance (e.g., 'avoid live vaccines during therapy')."
+    immunosuppression_rules: Optional[List[AtomicRule]] = Field(
+        None, description="AtomicRule structure showing rules about infection risk and prophylaxis."
     )
-    drug_interactions: Optional[str] = Field(
-        None,
-        description="Relevant drug-drug interactions to consider or avoid."
-    )
+    
     food_interactions: Optional[str] = Field(
         None,
         description="Relevant drug-food interactions (e.g., 'avoid grapefruit juice')."
     )
-    immunosuppression_risk: Optional[str] = Field(
-        None,
-        description="Mention of immunosuppression risk or infection prophylaxis (e.g., 'consider PJP prophylaxis')."
-    )
+
 
     # Mechanism and Biomarkers
     mechanism_of_action: Optional[str] = Field(
@@ -180,6 +228,10 @@ class ClinicalGuidelineDrug(BaseModel):
         description="Mention of subgroup findings or population-specific benefit (e.g., 'benefit only in BRCA-mutated patients')."
     )
 
+    line_of_therapy: Optional[LineOfTherapyEnum] = Field(
+        None, description=f"Normalized treatment setting or line if stated. Possible values are {list(LineOfTherapyEnum)}"
+    )
+    
     # System-Level and Regulatory Info
     regulatory_status: Optional[str] = Field(
         None,
@@ -199,6 +251,10 @@ class ClinicalGuidelineDrug(BaseModel):
         None,
         description="If the recommendation is for a class of drugs instead of a single agent (e.g., 'taxanes')."
     )
+    
+    # evidence: Evidence = Field(
+    #     ..., description="Verbatim evidence supporting this record. Mandatory."
+    # )
 
 
 class ClinicalGuidelineExtraction(BaseModel):
@@ -224,6 +280,12 @@ Your **task** is to identify and extract all individual **drugs** recommended in
 
 Schema reference:
 {json_schema}
+
+AtomicRule (to be used in the fields where Atomic Rule schema is required)
+{atomic_schema}
+
+MonitoringRule (to be used in the fields where Monitoring Rule schema is required)
+{monitoring_schema}
 
 Extraction requirements:
 
@@ -320,6 +382,16 @@ def _extract_descriptions(model: type[BaseModel]) -> dict:
     }
 
 
+def _to_cell(v):
+    # Keep scalars as-is; stringify anything nested (list/dict/BaseModel-like)
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    try:
+        return str(json.dumps(v, ensure_ascii=False))
+    except Exception:
+        return str(v)
+
+
 def get_openai_json_schema(prompt, md_text: str,model:str = "gpt-4.1-2025-04-14") -> str:
     """
     Generate a summary of the clinical claim using GPT-4.1 based on the provided bibliographic metadata.
@@ -339,11 +411,16 @@ def get_openai_json_schema(prompt, md_text: str,model:str = "gpt-4.1-2025-04-14"
    
 
     json_schema = pydantic_to_json_schema(ClinicalGuidelineExtraction)
+    
+    atomic_schema = pydantic_to_json_schema(AtomicRule)
 
+    monitoring_schema = pydantic_to_json_schema(MonitoringRule)
 
     messages = prompt.create_completion_messages_for_api_call(
         md_text=md_text,
-        json_schema=json_schema
+        json_schema=json_schema,
+        atomic_schema=atomic_schema,
+        monitoring_schema=monitoring_schema
     )
 
     temperature = 1 if "o3" in model or 'gpt-5' in model else 0.0  # lower for GPT-4.1, higher for others 
