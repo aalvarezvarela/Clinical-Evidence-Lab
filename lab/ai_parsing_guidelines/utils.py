@@ -392,6 +392,18 @@ def _to_cell(v):
         return str(v)
 
 
+
+def response_format_for(model_cls: type[BaseModel]) -> dict:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": model_cls.__name__,
+            "schema": model_cls.model_json_schema(),  # Pydantic v2
+            "strict": True
+        }
+    }
+
+
 def get_openai_json_schema(prompt, md_text: str,model:str = "gpt-4.1-2025-04-14") -> str:
     """
     Generate a summary of the clinical claim using GPT-4.1 based on the provided bibliographic metadata.
@@ -420,7 +432,10 @@ def get_openai_json_schema(prompt, md_text: str,model:str = "gpt-4.1-2025-04-14"
         md_text=md_text,
         json_schema=json_schema,
         atomic_schema=atomic_schema,
-        monitoring_schema=monitoring_schema
+        monitoring_schema=monitoring_schema,
+        stream=False,
+        response_format=response_format_for(ClinicalGuidelineExtraction),
+
     )
 
     temperature = 1 if "o3" in model or 'gpt-5' in model else 0.0  # lower for GPT-4.1, higher for others 
