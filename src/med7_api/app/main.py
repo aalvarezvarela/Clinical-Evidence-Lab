@@ -2,7 +2,7 @@ import asyncio
 import gc
 from typing import Optional
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, Query
+from fastapi import FastAPI, File, UploadFile, HTTPException, Query, Body
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -30,7 +30,7 @@ async def health():
 
 @app.post("/extract", response_model=ExtractResponse)
 async def extract_from_pdf(
-    text: str,
+    text: str = Body(..., embed=True),
     model_name: str = Query("en_core_med7_trf"),
     prefer_gpu: bool = Query(True),
     max_chunk_chars: int = Query(20000, ge=1000, le=200000),
