@@ -2,11 +2,14 @@ import io
 import re
 from pathlib import Path
 from typing import Dict, List, Union, Optional
+from drug_named_entity_recognition import find_drugs
+
 
 import fitz  # PyMuPDF
 import spacy
 import gc
 
+# Command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 
 def _open_pdf(pdf_obj_or_path: Union[str, Path, bytes, io.IOBase, fitz.Document]) -> fitz.Document:
     """
@@ -152,6 +155,12 @@ def extract_drugs_and_doses_from_pdf(
         )
 
 
+    results_basic_NER = find_drugs(text.split(" "), is_ignore_case=True)
+    parsed_results= [result[0] for result in results_basic_NER]
+
+    name_drugs_fast_data_science = [result['name'] for result in parsed_results if 'name' in result]
+    name_drugs_fast_data_science= list(set(name_drugs_fast_data_science))
+
     chunks = _chunk_paragraphs_by_char_limit(text, max_characters=max_chunk_chars)
 
     all_drugs: List[str] = []
@@ -171,7 +180,21 @@ def extract_drugs_and_doses_from_pdf(
                 seen_strengths.add(s)
     del nlp
     gc.collect()
-    return {"drugs": _clean_drugs(all_drugs), "doses": all_strengths}
+    try:
+        import torch  # type: ignore
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+    
+    drugs_med7 =  _clean_drugs(all_drugs)
+    for drugs_fast in name_drugs_fast_data_science:
+        if drugs_fast not in drugs_med7:
+            drugs_med7.append(drugs_fast)
+    #convert parsed_results into a dict with the name as the key
+    parsed_results_dict = {result['name']: result for result in parsed_results if 'name' in result}
+    gc.collect()
+    return {"drugs": _clean_drugs(drugs_med7), "doses": all_strengths, 'info': parsed_results_dict}
 
 
 # # Example usage:

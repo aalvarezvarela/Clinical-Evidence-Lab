@@ -39,12 +39,19 @@ if use_sample:
     st.success(f"✅ Using sample PDF: {pdf_path}")
 
 else:
+    # uploaded_file = st.file_uploader("⬆️ Upload a clinical guideline PDF", type=["pdf"])
+    # if uploaded_file:
+    #     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+    #         tmp_file.write(uploaded_file.read())
+    #         pdf_path = tmp_file.name
+    #     st.success(f"✅ PDF uploaded: {uploaded_file.name}")
+
     uploaded_file = st.file_uploader("⬆️ Upload a clinical guideline PDF", type=["pdf"])
     if uploaded_file:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-            tmp_file.write(uploaded_file.read())
-            pdf_path = tmp_file.name
+        # Get bytes once; don't call .read() multiple times
+        pdf_bytes = uploaded_file.getvalue()
         st.success(f"✅ PDF uploaded: {uploaded_file.name}")
+
 
 if not pdf_path:
     st.info("ℹ️ Please upload a PDF or select the sample PDF to begin.")

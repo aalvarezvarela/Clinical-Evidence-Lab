@@ -10,7 +10,7 @@ from docling.datamodel.pipeline_options import (
     PdfPipelineOptions, TableStructureOptions, TableFormerMode,
 )
 
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 
 # Load environment variables
