@@ -29,7 +29,9 @@ from utils import (
 )
 
 from src.prompts.Prompt import Prompt
+from lab.utils.streamlit_utils import password_gate
 
+password_gate('NER + LLM pdf parsing')
 
 # ---------- Helpers ----------
 def docling_markdown_from_pdf_bytes(pdf_bytes: bytes, page_range: Tuple[int, int]) -> str:
@@ -126,7 +128,7 @@ all_models = [
 selected_models = st.multiselect(
     "🤖 Select models:",
     options=all_models,
-    default=["gpt-5-mini"],
+    default=["gpt-5"],
     help="Choose which models to use for extraction.",
 )
 

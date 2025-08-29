@@ -396,7 +396,7 @@ def get_openai_json_schema(prompt, md_text: str, ner_drugs, model:str = "gpt-4.1
         temperature=temperature,
         # max_completion_tokens=200000,
         stream = False,
-        service_tier="flex",        
+        # service_tier="flex",        
     )
     json_filled = response.choices[0].message.content.strip()
 
