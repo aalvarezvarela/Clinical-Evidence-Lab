@@ -106,7 +106,7 @@ if use_sample:
     try:
         with open(sample_pdf_path, "rb") as f:
             pdf_bytes = f.read()
-        st.success(f"✅ Using sample PDF: {sample_pdf_path}")
+        st.success("✅ Using sample PDF: Thyroid Carcinoma.pdf")
     except Exception as e:
         st.error(f"❌ Could not read sample PDF: {e}")
 else:
@@ -163,7 +163,10 @@ if run_extraction:
             ner_raw = call_med7_api_for_pdf(pdf_bytes, page_range=page_range)
             formatted_ner_drugs = format_ner_drugs(ner_raw)
         st.success("🟢 NER extraction completed.")
+        print("🟢 NER extraction completed.")
     except Exception as e:
+        print('❌ Error during med7 API call: ')
+        print(e)
         st.error(f"❌ Error during med7 API call: {e}")
         st.stop()
 
@@ -191,9 +194,14 @@ if run_extraction:
                     model=model,
                 )
             answer = _ensure_dict(llm_resp)
+            st.success("🟢 LLM extraction completed.")
+            print("🟢 LLM extraction completed.")
         except Exception as e:
+            print('something went off')
+            print('❌ MODEL ERROR: ')
+            print(e)
             st.error(f"❌ Model call failed for {model}: {e}")
-            continue
+            raise e
 
         # Merge med7 info into LLM drugs
         try:
@@ -233,28 +241,28 @@ if run_extraction:
     st.session_state["results"] = results
 
 # -------- Rendering (from state so UI doesn't vanish on reruns/downloads) --------
-if st.session_state["results"]:
+if st.session_state.get("results"):
     ner_drugs = st.session_state["meta"].get("ner_drugs_list", [])
 
-    st.markdown("## 🧠 Extraction Results")
+    st.markdown("## Extraction Results")
 
     for model, pack in st.session_state["results"].items():
-        st.markdown(f"### 🧷 Model: {model}")
-        complete_answer = pack["complete_answer"]
-        med7_fields = pack.get("med7_field_names", [])
-        llm_only = pack["llm_only"]
-        ner_only = pack["ner_only"]
-
-        cols = st.columns(2)
-        with cols[0]:
-            st.markdown("**✨ LLM, not in NER**")
-            st.code("\n".join(llm_only) if llm_only else "None")
-        with cols[1]:
-            st.markdown("**🔎 NER, not in LLM**")
-            st.code("\n".join(ner_only) if ner_only else "None")
-
-        # Table: ensure order -> drug_name, NER/meta flags, med7 fields, then the rest
         try:
+            st.markdown(f"### Model: {model}")
+            complete_answer = pack.get("complete_answer", {}) or {}
+            med7_fields = pack.get("med7_field_names", []) or []
+            llm_only = pack.get("llm_only", []) or []
+            ner_only = pack.get("ner_only", []) or []
+
+            cols = st.columns(2)
+            with cols[0]:
+                st.markdown("**LLM, not in NER**")
+                st.code("\n".join(llm_only) if llm_only else "None")
+            with cols[1]:
+                st.markdown("**NER, not in LLM**")
+                st.code("\n".join(ner_only) if ner_only else "None")
+
+            # Table: ensure order -> drug_name, NER/meta flags, med7 fields, then the rest
             import pandas as pd
 
             drug_fields = list(ClinicalGuidelineDrug.model_fields.keys())
@@ -268,18 +276,21 @@ if st.session_state["results"]:
             priority += [
                 f
                 for f in ner_flag_candidates
-                if f in drug_fields or any(f in d for d in complete_answer.get("mentioned_drugs", []))
+                if f in drug_fields or any(isinstance(d, dict) and f in d for d in complete_answer.get("mentioned_drugs", []))
             ]
             priority += med7_fields  # med7 info right after drug name + flags
 
             remaining = [f for f in drug_fields if f not in priority]
             ordered_cols = priority + remaining + ["llm_model"]
 
+            # Build rows
             rows: List[Dict[str, Any]] = []
             for d in complete_answer.get("mentioned_drugs", []):
+                if not isinstance(d, dict):
+                    continue
                 row: Dict[str, Any] = {}
                 for f in drug_fields:
-                    row[f] = _to_cell(d.get(f, ""))
+                    row[f] = _to_cell(d.get(f, None))
                 for f in med7_fields:
                     if f in d:
                         row[f] = _to_cell(d.get(f))
@@ -287,25 +298,72 @@ if st.session_state["results"]:
                 rows.append(row)
 
             if rows:
-                df = pd.DataFrame(rows)
-                extras = [c for c in df.columns if c not in ordered_cols]
-                df = df[[c for c in ordered_cols if c in df.columns] + extras]
-                st.dataframe(df, use_container_width=True)
+                try:
+                    df = pd.DataFrame(rows)
+
+                    # Reorder columns
+                    extras = [c for c in df.columns if c not in ordered_cols]
+                    df = df[[c for c in ordered_cols if c in df.columns] + extras]
+
+                    # Normalize common boolean-like columns to pandas nullable boolean
+                    for col in ["identified_by_NER", "correctly_identified_by_NER"]:
+                        if col in df.columns:
+                            df[col] = (
+                                df[col]
+                                .replace({"": pd.NA, "true": True, "false": False, "True": True, "False": False})
+                                .astype("boolean")
+                            )
+
+                    # Optional: convert lists/dicts to JSON strings for Arrow
+                    def _clean_obj(v):
+                        if v == "":
+                            return pd.NA
+                        if isinstance(v, (list, dict)):
+                            try:
+                                return json.dumps(v, ensure_ascii=False)
+                            except Exception:
+                                return str(v)
+                        return v
+
+                    for c in df.columns:
+                        if df[c].dtype == "object":
+                            df[c] = df[c].map(_clean_obj)
+
+                    st.dataframe(df, use_container_width=True)
+                except Exception as e:
+                    print(f"❌ Error rendering DataFrame for model {model}: {e}")
+                    print(df)
+                    st.error(f"Failed to render DataFrame for model {model}. See details below.")
+                    st.exception(e)
             else:
-                st.info("🕳️ No drugs found in the extraction.")
+                st.info("No drugs found in the extraction.")
+
+            with st.expander("Full merged JSON"):
+                try:
+                    st.json(complete_answer)
+                except Exception as e:
+                    print(f"❌ Error displaying JSON: {e}")
+                    st.error("Failed to display JSON.")
+                    st.exception(e)
+
+            try:
+                st.download_button(
+                    label=f"Download JSON for {model}",
+                    file_name=f"extraction_{model}.json",
+                    mime="application/json",
+                    data=json.dumps(complete_answer, ensure_ascii=False, indent=2),
+                    key=f"download_{model}",
+                )
+            except Exception as e:
+                print(f"❌ Failed to create download for {model}: {e}")
+                st.error(f"Failed to create download for {model}.")
+                st.exception(e)
+
         except Exception as e:
-            st.warning(f"⚠️ Could not build result table: {e}")
-
-        with st.expander("🧾 Full merged JSON"):
-            st.json(complete_answer)
-
-        st.download_button(
-            label=f"💾 Download JSON for {model}",
-            file_name=f"extraction_{model}.json",
-            mime="application/json",
-            data=json.dumps(complete_answer, ensure_ascii=False, indent=2),
-            key=f"download_{model}",
-        )
+            # Catch any unexpected error in this model block so the loop continues
+            print(f"❌ Unexpected error while rendering results for {model}: {e}")
+            st.error(f"Unexpected error while rendering results for {model}.")
+            st.exception(e)
 
     st.markdown("\n")
-    st.caption("📎 Upload a new PDF or change the page range to update the results.")
+    st.caption("Upload a new PDF or change the page range to update the results.")
