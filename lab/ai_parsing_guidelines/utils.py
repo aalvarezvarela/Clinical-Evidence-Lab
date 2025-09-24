@@ -89,38 +89,43 @@ class ClinicalGuidelineDrug(BaseModel):
             "Partners in combination therapy as a list of generic names only. format it as a python list."
             "Example: ['pertuzumab', 'docetaxel']."
         ),
+        json_schema_extra={"validation": "Literal"}
     )
 
     indication: Optional[str] = Field(
         None,
-        description="The condition or disease for which this drug is recommended (e.g., 'HER2+ breast cancer')."
+        description="The condition or disease for which this drug is recommended (e.g., 'HER2+ breast cancer').",
+        json_schema_extra={"validation": "Literal"}
     )
-    line_of_therapy: Optional[str] = Field(
-        None,
-        description="Treatment setting or line (e.g., '1st-line', 'salvage', 'adjuvant', 'maintenance') if stated."
-    )
+
     dose_strength: Optional[str] = Field(
         None,
-        description="Dose strength without units (e.g., '500', '50')."
+        description="Dose strength without units (e.g., '500', '50').",
+        json_schema_extra={"validation": "Literal"}
     )
     dose_strength_unit: Optional[str] = Field(
-        None, description="Unit of the dose strength (e.g., 'mg', 'mg/m²')."
+        None, description="Unit of the dose strength (e.g., 'mg', 'mg/m²').",
+        json_schema_extra={"validation": "Literal"}
     )
     dose_frequency: Optional[str] = Field(
         None,
-        description="Dosing frequency or schedule (e.g., 'BID', 'q3w', 'once weekly')."
+        description="Dosing frequency or schedule (e.g., 'BID', 'q3w', 'once weekly').",
+        json_schema_extra={"validation": "Literal"}
     )
     total_dose: Optional[str] = Field(
         None,
-        description="Total dose per cycle or body surface area (e.g., '1000 mg/m² over 3 days') if applicable."
+        description="Total dose per cycle or body surface area (e.g., '1000 mg/m² over 3 days') if applicable.",
+        json_schema_extra={"validation": "Literal"}
     )
     route: Optional[str] = Field(
         None,
-        description="Route of administration (e.g., 'IV', 'oral', 'subcutaneous')."
+        description="Route of administration (e.g., 'IV', 'oral', 'subcutaneous').",
+        json_schema_extra={"validation": "Literal"}
     )
     formulation: Optional[str] = Field(
         None,
-        description="Dosage form (e.g., 'tablet', 'solution for injection', 'extended-release')."
+        description="Dosage form (e.g., 'tablet', 'solution for injection', 'extended-release').",
+        json_schema_extra={"validation": "Literal"}
     )
     duration: Optional[str] = Field(
         None,
@@ -263,11 +268,11 @@ class ClinicalGuidelineExtraction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     guideline_source: str = Field(
-        None,
+        "",
         description="Name of the organization that issued the guideline (e.g., 'NCCN', 'ESMO', 'ASCO')."
     )
     guideline_version: str = Field(
-        None,
+        "",
         description="Date, version, or year of the guideline if provided (e.g., 'v2.2024', 'March 2023')."
     )
     mentioned_drugs: List[ClinicalGuidelineDrug] = Field(
@@ -362,7 +367,7 @@ def _basemodel_in(annotation):
     return None
 
 
-def pydantic_to_json_schema(cls: type[BaseModel]) -> dict:
+def pydantic_to_json_schema(cls: type[BaseModel]):
     result = {}
 
     for name, field in cls.model_fields.items():

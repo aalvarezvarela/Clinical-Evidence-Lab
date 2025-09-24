@@ -79,6 +79,8 @@ def _ensure_dict(obj: Any) -> Dict[str, Any]:
                     return ast.literal_eval(frag)
                 except Exception:
                     pass
+    print('error in _ensure_dict')
+    print(obj)
     raise ValueError("Could not parse response into a dictionary.")
 
 
@@ -92,10 +94,10 @@ if "meta" not in st.session_state:
     st.session_state["meta"] = {}
 
 # ---------- Page Range Selection (1-based inclusive) ----------
-st.markdown("**ℹ️ Only 20 pages will be processed.**")
+st.markdown("**ℹ️ Only 10 pages will be processed.**")
 start_page = st.number_input("📄 Select starting page:", min_value=1, value=1, step=1)
-# End page inclusive: start + 19 to get exactly 20 pages
-page_range = (int(start_page), int(start_page) + 21)
+# End page inclusive: start + 9 to get exactly 10 pages
+page_range = (int(start_page), int(start_page) + 10)
 
 # ---------- Sample or Upload (bytes only) ----------
 sample_pdf_path = os.path.abspath(os.path.join(REPO_PATH, "data/clinical_guidelines/Thyroid Carcinoma.pdf"))
@@ -186,13 +188,15 @@ if run_extraction:
     for model in selected_models:
         prompt = Prompt(system_msg, user_msg)
         try:
-            with st.spinner(f"🤝 Calling {model} for structured extraction…"):
-                llm_resp = get_openai_json_schema(
-                    prompt,
-                    md_text,
-                    ner_drugs=formatted_ner_drugs,
-                    model=model,
-                )
+            st.info(f"🟢 Running LLM {model} extraction... Might take some minutes")
+            print(f"🟢 LLM {model} extraction...")
+            llm_resp = get_openai_json_schema(
+                prompt,
+                md_text,
+                ner_drugs=formatted_ner_drugs,
+                model=model,
+            )
+            print('parsing results')
             answer = _ensure_dict(llm_resp)
             st.success("🟢 LLM extraction completed.")
             print("🟢 LLM extraction completed.")
@@ -238,6 +242,7 @@ if run_extraction:
             "med7_field_names": sorted(list(med7_field_names)),
         }
 
+    print('Finished all models. NNow storing results in session state.')
     st.session_state["results"] = results
 
 # -------- Rendering (from state so UI doesn't vanish on reruns/downloads) --------

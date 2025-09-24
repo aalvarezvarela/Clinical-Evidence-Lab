@@ -39,7 +39,7 @@ class AtomicRule(BaseModel):
     value: Optional[str] = Field(
         None, description="Threshold or category with units when applicable. Null if comparator is present or absent."
     )
-    action: ActionEnum = Field(..., description=f"Action to take when the condition holds. Possible values are {list(ActionEnum)}")
+    action: Optional[ActionEnum] = Field(..., description=f"Action to take when the condition holds. Possible values are {list(ActionEnum)}")
     note: Optional[str] = Field(
         None, description="Short clarifying note quoted or minimally edited from the guideline."
     )
@@ -71,11 +71,13 @@ class ClinicalGuidelineDrug(BaseModel):
             "If it is part of a combination, include only the name of this drug here. "
             "Do not include formulation, dose, route, or strength (e.g., 'tablet', 'IV', '500 mg'). "
             "Use the **generic name** whenever possible. Example: 'trastuzumab'"
-        )
+        ),
+        json_schema_extra={"validation": "Literal"}
+
     )
     
     identified_by_NER: bool = Field(..., description="Indicates if the drug was part of the provided NER input")
-    correctly_identified_by_NER: bool = Field(..., description="Indicates if the drug was correctly identified by NER, or the name was too broad")
+    correctly_identified_by_NER: Optional[bool] = Field(True, description="Indicates if the drug was correctly identified by NER, or the name was too broad")
 
     in_combination_with: Optional[List[str]] = Field(
         default=[],
@@ -124,8 +126,8 @@ class ClinicalGuidelineDrug(BaseModel):
         None,
         description="Special instructions for administration (e.g., 'take with food', 'infuse over 60 minutes')."
     )
-    action: ActionEnum = Field(
-        ..., description="Normalized action enum for this rule."
+    action: Optional[ActionEnum] = Field(
+        None, description="Normalized action enum for this rule."
     )
     strength_of_recommendation: Optional[str] = Field(
         None,
@@ -352,7 +354,7 @@ def extract_json_from_string(s: str):
     return {"error": "Failed to parse JSON"}
 
 
-def get_openai_json_schema(prompt, md_text: str, ner_drugs, model:str = "gpt-4.1-2025-04-14"):
+def get_openai_json_schema(prompt, md_text: str, ner_drugs, model:str = "gpt-4.1-2025-04-14", request_timeout: int = 900, max_retries: int = 1):
     """
     Generate a summary of the clinical claim using GPT-4.1 based on the provided bibliographic metadata.
     
@@ -365,10 +367,12 @@ def get_openai_json_schema(prompt, md_text: str, ner_drugs, model:str = "gpt-4.1
         client = OpenAI(api_key=os.getenv("DEEPSEEK_API_KEY"), base_url="https://api.deepseek.com")
     
     else:
-        client = OpenAI(api_key = os.getenv("OPENAI_API_KEY"))
+        client = OpenAI(api_key = os.getenv("OPENAI_API_KEY"), timeout=request_timeout,  max_retries=max_retries,
+    )
 
     # ------------ build the text block we will feed the model --------------------
    
+    print('LLM response test')
 
     json_schema = pydantic_to_json_schema(ClinicalGuidelineExtraction)
     
@@ -399,12 +403,12 @@ def get_openai_json_schema(prompt, md_text: str, ner_drugs, model:str = "gpt-4.1
         # service_tier="flex",        
     )
     json_filled = response.choices[0].message.content.strip()
-
+    print('LLM response received, now parsing JSON...')
     try:
         json_answer = json.loads(json_filled)
     except json.JSONDecodeError:
         json_answer = extract_json_from_string(json_filled)
-
+    print('parsed_response done')
     return json_answer
 
 
