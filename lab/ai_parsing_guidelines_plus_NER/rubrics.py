@@ -44,7 +44,13 @@ def is_in_text(val: str, ref_text: str) -> bool:
     val_norm = normalize_text(val)
     ref_norm = normalize_text(ref_text)
     is_in_text = val_norm in ref_norm
-    print(f"Checking if '{val}' is in text: {is_in_text}")
+    print(f"Checking if '{val_norm}' is in text: {is_in_text}")
+    if not is_in_text:
+        # Try checking if individual words are in text
+        words = val_norm.split()
+        if all(word in ref_norm for word in words):
+            is_in_text = True
+        print(f"Second Checking if '{val}' is in text: {is_in_text}")
     return is_in_text
 
 def is_enum_valid(value, typ):
@@ -103,8 +109,8 @@ def validate_model_fields(
                 continue
 
         extra = getattr(field, "json_schema_extra", None) or {}
-        validate_field = extra.get("validation") == "Literal"
-        if isinstance(val, str) and validate_field:
+        literal_validate_field = extra.get("validation") == "Literal"
+        if isinstance(val, str) and literal_validate_field:
             if not is_in_text(val, ref_text):
                 setattr(obj, name, None)
 
@@ -119,7 +125,9 @@ for drug_details in test_answer['mentioned_drugs']:
         continue
     #here go field by field, get the action described in ClinicalGuidelineDrug class
     drug_action = validate_model_fields(drug_action, md_text)
+    
     if drug_action.drug_name is None:
         print(f"Skipping drug as drug_name is None after validation")
         continue
+    
     filtered_drugs.append(drug_action)

@@ -97,10 +97,12 @@ class ClinicalGuidelineDrug(BaseModel):
     )
     dose_strength: Optional[str] = Field(
         None,
-        description="Dose strength without units (e.g., '500', '50')."
+        description="Dose strength without units (e.g., '500', '50').",
+        json_schema_extra={"validation": "Literal"}
     )
     dose_strength_unit: Optional[str] = Field(
-        None, description="Unit of the dose strength (e.g., 'mg', 'mg/m²')."
+        None, description="Unit of the dose strength (e.g., 'mg', 'mg/m²').",
+        json_schema_extra={"validation": "Literal"}
     )
     dose_frequency: Optional[str] = Field(
         None,
