@@ -7,6 +7,9 @@ import gc
 import torch
 import numpy as np
 
+import pandas as pd
+import io
+
 from dotenv import load_dotenv
 from get_openai_summary import get_openai_summary  
 
@@ -21,8 +24,9 @@ from src.rerankers.QwenReranker import QwenReranker
 # DB_PATH     = "all_abstracts_chroma_db"
 DB_PATH = "2013_2025_chroma"
 DEVICE      = "cpu"            # change to "cuda" if you have a GPU
-TOP_SHOW    = 15
-CANDS_CE    = 150              # docs passed from vector search to CE stage
+# Show Results Count (TOP_SHOW) is now a frontend parameter
+# Remove static TOP_SHOW and set via sidebar
+CANDS_CE    = 250              # docs passed from vector search to CE stage
 
 # ─── model menus ───────────────────────────────────────────────────────────
 EMBED_OPTIONS = ["Qwen/Qwen3-Embedding-0.6B"]                    # easily extend later
@@ -35,9 +39,9 @@ LLM_MODEL = "Qwen/Qwen3-Reranker-0.6B"
 
 # OpenAI model identifiers
 GPT_4_MODEL = "gpt-4.1-2025-04-14"
-GPT_O3_MODEL = "o3-2025-04-16" 
+GPT_5_MODEL = "gpt-5"
 
-default_query = ''
+default_query = 'Safety of a single 1 mg intramuscular haloperidol dose in a pediatric patient with acute agitation.'
 
 def cleanup_memory():
     # Clean up Streamlit cache (optional)
@@ -167,14 +171,29 @@ st.title("🔍 Three‑step Semantic Search")
 with st.sidebar:
     embed_choice = st.selectbox("Embedding model", EMBED_OPTIONS, index=0)
     ce_choice    = st.selectbox("Cross‑Encoder", CE_OPTIONS, index=0)
-    use_summary_4  = st.checkbox("Show bibliography summary (GPT‑4.1)", value=True)
-    use_summary_o1 = st.checkbox("Show bibliography summary (GPT‑o1)", value=False)
+    use_summary_4  = st.checkbox("Show bibliography summary (GPT‑4.1)", value=False)
+    use_summary_gpt5 = st.checkbox("Show bibliography summary (GPT‑5)", value=True)
     use_llm      = st.checkbox("Enable Qwen‑LLM reranker", value=True)
+
+    top_show = st.number_input(
+        "Number of Results to Display (Top N)",
+        min_value=10,
+        max_value=40,
+        value=20,
+        step=1,
+        help="Set how many top results to show in each section."
+    )
 
 
 
 query = st.text_area("Query", height=80,
                      placeholder="Paste your biomedical question…", value = default_query)
+
+# Use sidebar parameter for TOP_SHOW
+if 'top_show' in locals():
+    TOP_SHOW = int(top_show)
+else:
+    TOP_SHOW = 20
 
 
 if st.button("Run"):
@@ -214,9 +233,9 @@ if st.button("Run"):
     with st.spinner("Cleaning memory..."):
         cleanup_memory()
 # ─ Summaries (GPT‑4.1 / GPT‑o1) ───────────────────────────────────────
-    if use_summary_4 or use_summary_o1:
+    if use_summary_4 or use_summary_gpt5:
         st.subheader("Summary of Bibliography")
-        top_ce_metas = [m for _, m in ranked_ce[:4]]
+        top_ce_metas = [m for _, m in ranked_ce[:int(TOP_SHOW//2)]]
 
         if use_summary_4:
             with st.spinner("Generating summary with GPT‑4.1…"):
@@ -230,17 +249,17 @@ if st.button("Run"):
             st.markdown("#### GPT‑4.1 Summary")
             st.markdown(linkify_dois(summary_4))
 
-        if use_summary_o1:
-            with st.spinner("Generating summary with GPT‑o3…"):
-                summary_o1 = get_openai_summary(
+        if use_summary_gpt5:
+            with st.spinner("Generating summary with GPT‑5…"):
+                summary_gpt5 = get_openai_summary(
                     query=query,
                     top_ce_metas=top_ce_metas,
                     top_k=TOP_SHOW,
-                    model=GPT_O3_MODEL,
+                    model=GPT_5_MODEL,
                     print_summary=False,
                 )
-            st.markdown("#### GPT‑o3 Summary")
-            st.markdown(linkify_dois(summary_o1))
+            st.markdown("#### GPT‑5 Summary")
+            st.markdown(linkify_dois(summary_gpt5))
 
         st.markdown("---")
 
@@ -254,16 +273,56 @@ if st.button("Run"):
     # ─ Step 1: vector baseline ────────────────────────────────────────────
     with col_vec:
         st.subheader("Initial Vector search")
+        vec_results = []
         for m, d in zip(metas[:TOP_SHOW], dists[:TOP_SHOW]):
-            render(m, "Cos dist", d)
+            render(m, "Cosine distance", d)
+            vec_results.append({
+                "Title": m.get("title", "<no title>"),
+                "Date": m.get("publication_date", m.get("date", "<no date>")),
+                "Type": m.get("publication_types", m.get("publication_type","<no type>")),
+                "DOI": m.get("doi", ""),
+                "Abstract": m.get("abstract", "No abstract"),
+                "Cosine Distance": d
+            })
+        if vec_results:
+            vec_df = pd.DataFrame(vec_results)
+            st.session_state["vec_df"] = vec_df
+            vec_buffer = io.BytesIO()
+            vec_df.to_excel(vec_buffer, index=False)
+            st.download_button(
+                label="Download Vector Search Results as Excel",
+                data=vec_buffer.getvalue(),
+                file_name="vector_search_results.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
     
     with col_ce:
         st.subheader("Cross‑Encoder ranking")
+        ce_results = []
         for score, meta in ranked_ce:
             render(meta, "CE score", score)
+            ce_results.append({
+                "Title": meta.get("title", "<no title>"),
+                "Date": meta.get("publication_date", meta.get("date", "<no date>")),
+                "Type": meta.get("publication_types", meta.get("publication_type","<no type>")),
+                "DOI": meta.get("doi", ""),
+                "Abstract": meta.get("abstract", "No abstract"),
+                "CE Score": score
+            })
+        if ce_results:
+            ce_df = pd.DataFrame(ce_results)
+            st.session_state["ce_df"] = ce_df
+            ce_buffer = io.BytesIO()
+            ce_df.to_excel(ce_buffer, index=False)
+            st.download_button(
+                label="Download CE Ranking Results as Excel",
+                data=ce_buffer.getvalue(),
+                file_name="ce_ranking_results.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
 
     # ─ Step 3: LLM rerank (optional) ─────────────────────────────────────
-    if use_llm:
+    if use_llm and col_llm:
         with st.spinner("LLM reranking (Qwen)…"):
 
             qwen = QwenReranker(LLM_MODEL, device=DEVICE)
@@ -291,13 +350,33 @@ if st.button("Run"):
             zip(llm_scores, [m for _, m in ranked_ce]), key=lambda x: -x[0]
         )
 
-
         with col_llm:
             st.subheader("LLM (Qwen) ranking")
+            llm_results = []
             for score, meta in ranked_llm:
                 render(meta, "Qwen score", score)
+                llm_results.append({
+                    "Title": meta.get("title", "<no title>"),
+                    "Date": meta.get("publication_date", meta.get("date", "<no date>")),
+                    "Type": meta.get("publication_types", meta.get("publication_type","<no type>")),
+                    "DOI": meta.get("doi", ""),
+                    "Abstract": meta.get("abstract", "No abstract"),
+                    "LLM Score": score
+                })
+            if llm_results:
+                llm_df = pd.DataFrame(llm_results)
+                st.session_state["llm_df"] = llm_df 
+                llm_buffer = io.BytesIO()
+                llm_df.to_excel(llm_buffer, index=False)
+                st.download_button(
+                    label="Download LLM Ranking Results as Excel",
+                    data=llm_buffer.getvalue(),
+                    file_name="llm_ranking_results.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
         del qwen, ranked_llm, llm_scores
         with st.spinner("Cleaning memory..."):
             cleanup_memory()
+
     st.success("Pipeline complete ✔")
 

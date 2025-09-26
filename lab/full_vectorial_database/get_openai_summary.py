@@ -70,14 +70,19 @@ def get_openai_summary(query: str, top_ce_metas: list, top_k: int = 10, model:st
         biblio=biblio_block
     )
 
-    temperature = 1 if "o3" in model else 0.2  # lower for GPT-4.1, higher for others 
-    
+    temperature = 1.0  # higher temperature for more creative responses
+    if model.lower().startswith("gpt-5"):
+        service_tier = "flex"
+    else:
+        service_tier = "default"  # or leave as None / omit
+
     # ------------ call the model --------------------------------------------------
     response = openai.chat.completions.create(
         model=model,
         messages=messages,
         temperature=temperature,
-        max_completion_tokens=2000
+        service_tier=service_tier, 
+        # max_completion_tokens=2000
     )
     summary_text = response.choices[0].message.content.strip()
     if print_summary:
