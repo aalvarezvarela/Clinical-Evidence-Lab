@@ -1,0 +1,110 @@
+import re
+import unicodedata
+from html import unescape
+
+from docling.document_converter import DocumentConverter
+
+_UNI_HEX_RE = re.compile(r"/?uni([0-9A-Fa-f]{4,6})(?![0-9A-Fa-f])", re.IGNORECASE)
+
+_GLYPH_MAP = {
+    "/ff": "ff",
+    "/fi": "fi",
+    "/fl": "fl",
+    "/ffi": "ffi",
+    "/ffl": "ffl",
+}
+
+
+def _decode_uni_hex(m: re.Match) -> str:
+    try:
+        return chr(int(m.group(1), 16))
+    except Exception:
+        return m.group(0)  # leave as-is if weird
+
+def normalize_pdf_text(text: str, remove_images_tag:bool = True) -> str:
+    clean_text = unescape(text)
+    clean_text = re.sub(
+        r"(?<=[A-Za-z])\s+(/?uni[0-9A-Fa-f]{4,6})\s+(?=[A-Za-z])",
+        r"\1",
+        clean_text,
+    )
+    # 1) Decode /uniXXXX or uniXXXX → actual Unicode char
+    clean_text = _UNI_HEX_RE.sub(_decode_uni_hex, clean_text)
+
+    # # 2) Replace common glyph-name tokens like /fi, /fl, etc.
+    for k, v in _GLYPH_MAP.items():
+        clean_text = clean_text.replace(k, v)
+
+    # 3) Unicode compatibility normalization expands ligatures (ﬁ → fi, ﬄ → ffl)
+    clean_text = unicodedata.normalize("NFKC", clean_text)
+
+    # 4) Remove soft hyphen and join hyphenated line-breaks
+    fixes = {
+        # --- Ligatures ---
+        "/uniFB01": "fi",
+        "/uniFB02": "fl",
+        "ﬁ": "fi",       # U+FB01
+        "ﬂ": "fl",       # U+FB02
+        "ﬃ": "ffi",      # U+FB03
+        "ﬄ": "ffl",      # U+FB04
+        "ﬅ": "ft",       # U+FB05
+        "ﬆ": "st",       # U+FB06
+
+        # --- HTML entities (sometimes appear if text extracted via XML/HTML layer) ---
+        "&gt;": ">",
+        "&lt;": "<",
+        "&amp;": "&",
+        "&quot;": "\"",
+        "&apos;": "'",
+        "&nbsp;": " ",   # non-breaking space in HTML
+
+        # --- Spaces and invisible chars ---
+        "\u00A0": " ",   # non-breaking space
+        "\u200B": "",    # zero-width space
+        "\u200C": "",    # zero-width non-joiner
+        "\u200D": "",    # zero-width joiner
+        "\uFEFF": "",    # zero-width no-break space (BOM)
+
+        # --- Hyphens & dashes ---
+        "\u00AD": "",    # soft hyphen
+        "–": "-",        # en dash
+        "—": "-",        # em dash
+        "−": "-",        # minus sign (different from ASCII -)
+
+        # --- Quotes ---
+        "“": "\"",
+        "”": "\"",
+        "„": "\"",
+        "‟": "\"",
+        "‘": "'",
+        "’": "'",
+        "‚": "'",
+        "‛": "'",
+
+        # --- Misc punctuation often mis-encoded ---
+        "…": "...",
+        "·": "-",   # sometimes used as bullet
+    }
+    for k, v in fixes.items():
+        clean_text = clean_text.replace(k, v)
+   
+    if remove_images_tag:
+        clean_text = clean_text.replace("\n<!-- image -->\n", "")
+    return clean_text.strip()
+
+
+converter = DocumentConverter()
+
+def pdf_to_markdown(pdf_path, page_range=None):
+    if page_range is None:
+        result = converter.convert(pdf_path)
+    else:
+        result = converter.convert(pdf_path, page_range=page_range)
+    md_text = result.document.export_to_markdown()
+    md_text = normalize_pdf_text(md_text)
+    return md_text
+
+
+
+
+
