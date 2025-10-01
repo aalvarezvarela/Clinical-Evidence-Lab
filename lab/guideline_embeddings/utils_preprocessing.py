@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Tuple
 
 # ---------- 1) Normalization ----------
 
-def normalize_text(text: str) -> str:
+def normalize_text_for_abbreviations(text: str) -> str:
     # Fix common PDF ligatures and artifacts
     fixes = {
         "/uniFB01": "fi",
@@ -116,7 +116,7 @@ def correct_short_long(long: str, short: str) -> str:
     return corrected_form
 
 def extract_abbreviations(text: str):
-    t = normalize_text(text)
+    t = normalize_text_for_abbreviations(text)
     t = re.sub(r"([A-Za-z])-\s*\n\s*([A-Za-z])", r"\1\2", t)
 
     # Turn remaining newlines into single spaces so long forms can span lines
@@ -393,7 +393,7 @@ def process_tables(
 
 
 def expand_abbreviations_excluding_parens(text: str, abbr_map: dict, case_insensitive: bool = False) -> str:
-    text = ' ' +text.strip() + ' ' # Padding to simplify boundary conditions, no alphanum at start or end
+    text = ' ' + text.strip() + ' ' # Padding to simplify boundary conditions, no alphanum at start or end
     # Build mapping from key -> long form
     if case_insensitive:
         long_by_key = {k.lower(): v["long_form"] for k, v in abbr_map.items()}
@@ -436,4 +436,4 @@ def expand_abbreviations_excluding_parens(text: str, abbr_map: dict, case_insens
             return seen
         return f"{long_form} ({seen})"
 
-    return pat.sub(repl, text).strip()
+    return str(pat.sub(repl, text).strip())

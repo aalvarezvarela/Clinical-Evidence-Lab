@@ -3,7 +3,10 @@ import unicodedata
 from html import unescape
 
 from docling.document_converter import DocumentConverter
-
+from utils_preprocessing import (
+    expand_abbreviations_excluding_parens,
+    normalize_text_for_abbreviations
+)
 _UNI_HEX_RE = re.compile(r"/?uni([0-9A-Fa-f]{4,6})(?![0-9A-Fa-f])", re.IGNORECASE)
 
 _GLYPH_MAP = {
@@ -100,11 +103,32 @@ def pdf_to_markdown(pdf_path, page_range=None):
         result = converter.convert(pdf_path)
     else:
         result = converter.convert(pdf_path, page_range=page_range)
-    md_text = result.document.export_to_markdown()
+    doc = result.document
+    md_text = doc.export_to_markdown()
+
     md_text = normalize_pdf_text(md_text)
-    return md_text
+    
+    return doc, md_text
 
+from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
+from typing import Dict
 
+class PreprocessingHybridChunker(HybridChunker):
+    """Runs your custom text preprocessing on the chunk's contextualized text."""
+    def __init__(self, *, abbr_map: Dict[str, dict], **kwargs):
+        super().__init__(**kwargs)
+        self._abbr_map = abbr_map
+
+    def contextualize(self, chunk):
+        # 1) Ask HybridChunker to produce the context-enriched string
+        base = super().contextualize(chunk)
+        clean = normalize_pdf_text(base)
+        clean = normalize_text_for_abbreviations(clean)
+        # 3) Apply your preprocessing on that string
+        #    (expand abbreviations but keep matches inside (…) untouched)
+        expanded = expand_abbreviations_excluding_parens(clean, self._abbr_map)
+
+        return expanded
 
 
 
