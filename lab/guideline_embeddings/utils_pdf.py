@@ -1,12 +1,17 @@
+import gc
 import re
 import unicodedata
 from html import unescape
+from typing import Dict
 
+import torch  
 from docling.document_converter import DocumentConverter
+from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
 from utils_preprocessing import (
     expand_abbreviations_excluding_parens,
-    normalize_text_for_abbreviations
+    normalize_text_for_abbreviations,
 )
+
 _UNI_HEX_RE = re.compile(r"/?uni([0-9A-Fa-f]{4,6})(?![0-9A-Fa-f])", re.IGNORECASE)
 
 _GLYPH_MAP = {
@@ -96,9 +101,9 @@ def normalize_pdf_text(text: str, remove_images_tag:bool = True) -> str:
     return clean_text.strip()
 
 
-converter = DocumentConverter()
 
 def pdf_to_markdown(pdf_path, page_range=None):
+    converter = DocumentConverter()
     if page_range is None:
         result = converter.convert(pdf_path)
     else:
@@ -107,11 +112,13 @@ def pdf_to_markdown(pdf_path, page_range=None):
     md_text = doc.export_to_markdown()
 
     md_text = normalize_pdf_text(md_text)
+    del converter, result
+    gc.collect()
+    gc.collect()
+    torch.cuda.empty_cache()
     
     return doc, md_text
 
-from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
-from typing import Dict
 
 class PreprocessingHybridChunker(HybridChunker):
     """Runs your custom text preprocessing on the chunk's contextualized text."""

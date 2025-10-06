@@ -1,0 +1,126 @@
+import os
+import pickle
+from pathlib import Path
+from typing import Any, Dict
+
+import chromadb
+from chromadb.config import Settings
+
+
+# ---------------------
+# Utility functions
+# ---------------------
+def _mk_id(pdf_name: str, section: str, i: int) -> str:
+    """Stable ID for each record in Chroma."""
+    return f"{pdf_name}::{section}::{i:06d}"
+
+
+def _pdf_exists_in_collection(collection, pdf_name: str) -> bool:
+    """Return True if this PDF already exists in the given collection."""
+    try:
+        results = collection.get(where={"pdf_name": pdf_name}, limit=1)
+        return len(results.get("ids", [])) > 0
+    except Exception:
+        return False
+
+
+def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
+    """
+    Store a single PDF payload into three collections: chunks, tables, expanded.
+    Skips if pdf_name already exists in each collection.
+    """
+    pdf_name = payload["pdf_name"]
+    model_id = payload["model_id"]
+
+    # Create or get collections (persisted client)
+    col_chunks = client.get_or_create_collection(name="guidelines_chunks", metadata={"hnsw:space": "cosine"})
+    col_tables = client.get_or_create_collection(name="guidelines_tables", metadata={"hnsw:space": "cosine"})
+    col_expanded = client.get_or_create_collection(name="guidelines_expanded", metadata={"hnsw:space": "cosine"})
+
+    # Check if PDF already processed
+    already_chunks = _pdf_exists_in_collection(col_chunks, pdf_name)
+    already_tables = _pdf_exists_in_collection(col_tables, pdf_name)
+    already_expanded = _pdf_exists_in_collection(col_expanded, pdf_name)
+    if all([already_chunks, already_tables, already_expanded]):
+        print(f"⚠️  Skipping '{pdf_name}' — already exists in Chroma.")
+        return {"skipped": True, "pdf_name": pdf_name}
+
+    # --- Chunks ---
+    chunk_texts = payload["chunks"]["texts"]
+    chunk_embs = payload["chunks"]["embeddings"]
+    if len(chunk_texts) > 0 and not already_chunks:
+        ids = [_mk_id(pdf_name, "chunks", i) for i in range(len(chunk_texts))]
+        metas = [{"pdf_name": pdf_name, "section": "chunks", "position": i, "model_id": model_id}
+                 for i in range(len(chunk_texts))]
+        col_chunks.add(
+            ids=ids,
+            embeddings=[e.tolist() for e in chunk_embs],
+            documents=chunk_texts,
+            metadatas=metas,
+        )
+
+    # --- Tables ---
+    table_texts = payload["tables"]["texts"]
+    table_embs = payload["tables"]["embeddings"]
+    if len(table_texts) > 0 and not already_tables:
+        ids = [_mk_id(pdf_name, "tables", i) for i in range(len(table_texts))]
+        metas = [{"pdf_name": pdf_name, "section": "tables", "position": i, "model_id": model_id}
+                 for i in range(len(table_texts))]
+        col_tables.add(
+            ids=ids,
+            embeddings=[e.tolist() for e in table_embs],
+            documents=table_texts,
+            metadatas=metas,
+        )
+
+    # --- Expanded ---
+    expanded_text = payload["expanded_text"]["text"]
+    expanded_emb = payload["expanded_text"]["embedding"]
+    if expanded_text and expanded_emb is not None and expanded_emb.size > 0 and not already_expanded:
+        ids = [_mk_id(pdf_name, "expanded", 0)]
+        metas = [{"pdf_name": pdf_name, "section": "expanded", "position": 0, "model_id": model_id}]
+        col_expanded.add(
+            ids=ids,
+            embeddings=[expanded_emb[0].tolist()],
+            documents=[expanded_text],
+            metadatas=metas,
+        )
+
+    return {"skipped": False, "pdf_name": pdf_name}
+
+
+def build_chroma_from_pickles(pkl_folder: str, chroma_dir: str):
+    """
+    Iterate over .pkl files, load payloads, and ingest them into Chroma.
+    """
+    client = chromadb.PersistentClient(path=chroma_dir, settings=Settings(allow_reset=True))
+    pkl_folder = Path(pkl_folder)
+    added, skipped = 0, 0
+
+    for pkl_file in sorted(pkl_folder.glob("*.pkl")):
+        try:
+            with open(pkl_file, "rb") as f:
+                payload = pickle.load(f)
+
+            res = save_payload_to_chroma(payload, client)
+            if res["skipped"]:
+                skipped += 1
+            else:
+                added += 1
+                print(f"✅ Added '{res['pdf_name']}' to Chroma")
+
+        except Exception as e:
+            print(f"❌ Error reading {pkl_file.name}: {e}")
+
+    print(f"\nSummary: Added={added}, Skipped={skipped}")
+    print(f"Chroma path: {chroma_dir}")
+
+
+if __name__ == "__main__":
+    import dotenv
+    dotenv.load_dotenv()
+    REPO_PATH = os.getenv("REPO_PATH", "../../")
+    pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/"
+    chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/chroma_db/"
+
+    build_chroma_from_pickles(pkl_folder, chroma_dir)
