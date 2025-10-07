@@ -2,11 +2,11 @@ import os
 from typing import Any, Dict, List, Optional
 
 import chromadb
+import dotenv
 import numpy as np
 from chromadb.config import Settings
 from sentence_transformers import SentenceTransformer
 
-import dotenv
 dotenv.load_dotenv()
 # ------------------------------------------------------------------------------
 # Configuration variables (edit these)
@@ -16,14 +16,11 @@ REPO_PATH = os.getenv("REPO_PATH", "/home/panchojasen/Projects/Watson-Holmes-Lab
 CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/chroma_db"
 MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
 
-QUERY = (
-    "Serologic testing should be performed in persons with suspected visceral leishmaniasis "
-    "when definitive diagnostic tests such as microscopy, culture, or molecular assays "
-    "cannot be done or yield negative results. Serologic tests vary in accuracy depending "
-    "on the assay, antigen, and host factors, and they cannot be used to monitor treatment "
-    "response because antibodies may persist for years after cure."
-)
-SECTION = "all"        # options: "chunks", "tables", "expanded", "all"
+QUERY = """
+Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
+"""
+
+SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 5
 # ------------------------------------------------------------------------------
@@ -123,28 +120,39 @@ def pretty_print(results: list[dict], query: str) -> None:
         print("-" * 80)
 
 
-def main():
+def main(query: str = QUERY, section: str = SECTION, top_k: int = TOP_K, pdf_name_filter: Optional[str] = PDF_NAME_FILTER):
+    
     print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
     print(f"🔹 Model: {MODEL_ID}")
-    print(f"🔹 Query: '{QUERY}' | Section: {SECTION}")
+    print(f"🔹 Query: '{query}' | Section: {section}")
+    if pdf_name_filter:
+        print(f"🔹 PDF Filter: {pdf_name_filter}")
 
     client = get_client(CHROMA_DIR)
     cols = get_collections(client)
     embedder = load_embedder(MODEL_ID)
-    q_emb = embed_query(embedder, QUERY)
+    q_emb = embed_query(embedder, query)
 
-    if SECTION == "all":
+    if section == "all" or isinstance(section, list):
+        if section == "all":
+            section = SECTIONS
         hits: List[Dict[str, Any]] = []
-        for sec in SECTIONS:
-            res = search_one_section(cols[sec], q_emb, k=TOP_K, pdf_name_filter=PDF_NAME_FILTER)
+        for sec in section:
+            res = search_one_section(cols[sec], q_emb, k=top_k, pdf_name_filter=pdf_name_filter)
             hits.extend(flatten_result(sec, res))
-        topk = merge_and_topk(hits, TOP_K)
-        pretty_print(topk, QUERY)
+        topk = merge_and_topk(hits, top_k)
+        pretty_print(topk, query)
     else:
-        res = search_one_section(cols[SECTION], q_emb, k=TOP_K, pdf_name_filter=PDF_NAME_FILTER)
-        hits = flatten_result(SECTION, res)
-        pretty_print(hits, QUERY)
+        res = search_one_section(cols[section], q_emb, k=top_k, pdf_name_filter=pdf_name_filter)
+        hits = flatten_result(section, res)
+        pretty_print(hits, query)
 
 
 if __name__ == "__main__":
-    main()
+    # Configuration variables - modify these as needed
+    query = QUERY
+    section = SECTION  # "chunks", "tables", "expanded", or "all"
+    top_k = TOP_K
+    pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
+    
+    main(query=query, section=['chunks', 'tables'], top_k=top_k, pdf_name_filter=pdf_name_filter)
