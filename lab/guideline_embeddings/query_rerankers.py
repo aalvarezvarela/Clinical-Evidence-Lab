@@ -5,8 +5,10 @@ from typing import Any, Dict, List, Optional
 
 import chromadb
 import dotenv
+import torch
 from chromadb.config import Settings
 from sentence_transformers import SentenceTransformer
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 dotenv.load_dotenv()
 
@@ -31,9 +33,12 @@ Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous le
 # SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 10
+TOP_K_tables = 5
+TOP_K_chunks = 15
 USE_RERANKER = True       # Whether to use QwenReranker for reranking
 SPLIT_SENTENCES = True   # Whether to split chunks into sentences for reranking
 RERANKER_DEVICE = "cpu"   # Device for QwenReranker: "cpu" or "cuda"
+RERANKER_MODEL = "medcpt"   # Options: "qwen" or "medcpt" (ncbi/MedCPT-Cross-Encoder)
 # ------------------------------------------------------------------------------
 
 
@@ -116,14 +121,48 @@ def split_into_sentences(text: str) -> List[str]:
     return sentences
 
 
-def rerank_with_qwen(query: str, results: List[Dict[str, Any]], 
-                     split_sentences: bool = False, device: str = "cpu") -> List[Dict[str, Any]]:
-    """Rerank results using QwenReranker."""
+def get_cross_encoder(model_name: str = "ncbi/MedCPT-Cross-Encoder", device: str = "cpu"):
+    """Load Cross-Encoder model and tokenizer."""
+    print(f"🔹 Loading Cross-Encoder: {model_name} on device: {device}")
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
+    model = AutoModelForSequenceClassification.from_pretrained(
+        model_name, trust_remote_code=True
+    ).to(device).eval()
+    return tokenizer, model
+
+
+def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "cpu"):
+    """Rerank passages using Cross-Encoder model."""
+    pairs = [(query, p) for p in passages]
+    
+    # Avoid OverflowError from huge model_max_length
+    max_length = getattr(tokenizer, "model_max_length", 512)
+    max_length = max_length if max_length < 100_000 else 512
+    
+    encoded = tokenizer.batch_encode_plus(
+        pairs, 
+        padding=True, 
+        truncation=True, 
+        max_length=min(512, max_length),
+        return_tensors="pt"
+    )
+    encoded = {k: v.to(device) for k, v in encoded.items()}
+    
+    with torch.no_grad():
+        logits = model(**encoded).logits.squeeze(-1)
+        if logits.dim() > 1:
+            logits = logits[:, 1]  # Pick "relevant" logit for bi-class models
+    
+    return logits.cpu().numpy()
+
+
+def rerank_with_model(query: str, results: List[Dict[str, Any]], 
+                      split_sentences: bool = False, device: str = "cpu", 
+                      model_type: str = "qwen") -> List[Dict[str, Any]]:
+    """Rerank results using either QwenReranker or Cross-Encoder."""
     if not results:
         return results
     
-    print(f"🔹 Loading QwenReranker on device: {device}")
-    reranker = QwenReranker(device=device)
     start_time = time.time()
     documents_to_score = []
     result_mapping = []  # To map back to original results
@@ -160,14 +199,27 @@ def rerank_with_qwen(query: str, results: List[Dict[str, Any]],
             "original_result": result
         } for i, result in enumerate(results)]
     
-    print(f"🔹 Reranking {len(documents_to_score)} documents...")
-    scores = reranker.score(query, documents_to_score)
+    print(f"🔹 Reranking {len(documents_to_score)} documents with {model_type.upper()}...")
+    
+    # Choose reranking model
+    if model_type.lower() == "qwen":
+        reranker = QwenReranker(device=device)
+        scores = reranker.score(query, documents_to_score)
+    elif model_type.lower() == "medcpt":
+        tokenizer, model = get_cross_encoder("ncbi/MedCPT-Cross-Encoder", device)
+        scores = ce_rerank(query, documents_to_score, tokenizer, model, device)
+        # Clean up models from memory
+        del tokenizer, model
+        torch.cuda.empty_cache() if torch.cuda.is_available() else None
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}. Use 'qwen' or 'medcpt'")
     
     # Create new results with reranker scores
     reranked_results = []
     for i, (score, mapping) in enumerate(zip(scores, result_mapping)):
         result_copy = mapping["original_result"].copy()
-        result_copy["reranker_score"] = score
+        result_copy["reranker_score"] = float(score)  # Ensure it's a Python float
+        result_copy["reranker_model"] = model_type
         
         if mapping["is_sentence"]:
             result_copy["document"] = documents_to_score[i]  # Use the sentence
@@ -189,7 +241,9 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         return
     print(f"Top {len(results)} results")
     if show_reranker_score:
-        print("Results ranked by QwenReranker score:")
+        # Try to get the reranker model from the first result
+        first_model = results[0].get("reranker_model", "Unknown") if results else "Unknown"
+        print(f"Results ranked by {first_model.upper()} reranker score:")
     print("=" * 80)
     for i, r in enumerate(results, 1):
         meta = r.get("metadata", {})
@@ -199,6 +253,7 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         distance = r.get("distance", None)
         sim = r.get("similarity", None)
         reranker_score = r.get("reranker_score", None)
+        reranker_model = r.get("reranker_model", None)
         sentence_idx = r.get("sentence_index", None)
         
         snippet = (r["document"] or "")[:600].replace("\n", " ")
@@ -209,7 +264,8 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         info_parts = [f"pdf_name={pdf_name}", f"section={section}", f"position={position}"]
         
         if reranker_score is not None:
-            info_parts.append(f"reranker_score={reranker_score:.4f}")
+            model_suffix = f"({reranker_model})" if reranker_model else ""
+            info_parts.append(f"reranker_score={reranker_score:.4f}{model_suffix}")
         if sim is not None:
             info_parts.append(f"similarity={sim:.4f}")
         elif distance is not None:
@@ -224,7 +280,8 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
 
 def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K, 
          pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
-         split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE):
+         split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
+         reranker_model: str = RERANKER_MODEL):
     
     
     print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
@@ -233,7 +290,7 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     if pdf_name_filter:
         print(f"🔹 PDF Filter: {pdf_name_filter}")
     
-    print(f"🔹 Using QwenReranker on device: {reranker_device}")
+    print(f"🔹 Using {reranker_model.upper()} reranker on device: {reranker_device}")
     if split_sentences:
         print(f"🔹 Will split chunks into sentences for reranking")
 
@@ -247,11 +304,11 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     print("🔹 Getting top 10 chunks and top 10 tables...")
     
     # Get chunks
-    chunks_res = search_one_section(cols["chunks"], q_emb, k=5, pdf_name_filter=pdf_name_filter)
+    chunks_res = search_one_section(cols["chunks"], q_emb, k=TOP_K_chunks, pdf_name_filter=pdf_name_filter)
     chunks_hits = flatten_result("chunks", chunks_res)
     
     # Get tables
-    tables_res = search_one_section(cols["tables"], q_emb, k=5, pdf_name_filter=pdf_name_filter)
+    tables_res = search_one_section(cols["tables"], q_emb, k=TOP_K_tables, pdf_name_filter=pdf_name_filter)
     tables_hits = flatten_result("tables", tables_res)
     
     # Combine all hits
@@ -259,8 +316,8 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     
     print(f"🔹 Retrieved {len(chunks_hits)} chunks and {len(tables_hits)} tables")
     
-    # Rerank using QwenReranker
-    reranked_results = rerank_with_qwen(query, all_hits, split_sentences, reranker_device)
+    # Rerank using selected model
+    reranked_results = rerank_with_model(query, all_hits, split_sentences, reranker_device, reranker_model)
     
     # Take top_k from reranked results
     final_results = reranked_results[:top_k]
@@ -276,14 +333,15 @@ if __name__ == "__main__":
     pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
     split_sentences = SPLIT_SENTENCES
     reranker_device = RERANKER_DEVICE
+    reranker_model = RERANKER_MODEL
     
     rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
          split_sentences=split_sentences, 
-         reranker_device=reranker_device)
+         reranker_device=reranker_device, reranker_model=reranker_model)
 
     if split_sentences:
         
         print("\n🔹 Running again without sentence splitting for comparison...\n")
         rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
          split_sentences=False, 
-         reranker_device=reranker_device)
+         reranker_device=reranker_device, reranker_model=reranker_model)
