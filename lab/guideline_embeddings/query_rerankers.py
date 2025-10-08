@@ -28,26 +28,43 @@ MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
 
 QUERY = """
 Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
-"""
+""".strip()
 
 # SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
-TOP_K = 10
-TOP_K_tables = 5
-TOP_K_chunks = 15
-USE_RERANKER = True       # Whether to use QwenReranker for reranking
-SPLIT_SENTENCES = True   # Whether to split chunks into sentences for reranking
-RERANKER_DEVICE = "cpu"   # Device for QwenReranker: "cpu" or "cuda"
-RERANKER_MODEL = "medcpt"   # Options: "qwen" or "medcpt" (ncbi/MedCPT-Cross-Encoder)
+TOP_K = 20
+TOP_K_tables = 7
+TOP_K_chunks = 25
+USE_RERANKER = True       # Whether to use reranking
+SPLIT_SENTENCES = False   # Whether to split chunks into sentences for reranking
+RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"
+
+# Reranker model names (parametrized for easy configuration)
+QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # QwenReranker model name
+
+
+RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder" # MedCPT Cross-Encoder model name
+# Alternative reranker options:
+# QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # Qwen LLM-based reranker
+# MEDCPT_RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"  # Original MedCPT Cross-Encoder
+# MEDCPT_RERANKER_MODEL = "WhereIsAI/pubmed-angle-large-en"  # PubMed Angle Large reranker
 # ------------------------------------------------------------------------------
 
 
 SECTIONS = ("chunks", "tables", "expanded")
 
 
+def get_reranker_type_from_model(model_name: str) -> str:
+    """Determine reranker type from model name."""
+    if "qwen" in model_name.lower():
+        return "qwen"
+    else:
+        return "crossencoder"
+
+
 def load_embedder(model_id: str) -> SentenceTransformer:
-    """Load the embedding model."""
-    return SentenceTransformer(model_id)
+    """Load the embedding model on CPU."""
+    return SentenceTransformer(model_id, device="cpu")
 
 
 def get_client(chroma_dir: str) -> Any:
@@ -121,8 +138,10 @@ def split_into_sentences(text: str) -> List[str]:
     return sentences
 
 
-def get_cross_encoder(model_name: str = "ncbi/MedCPT-Cross-Encoder", device: str = "cpu"):
+def get_cross_encoder(model_name: Optional[str] = None, device: str = "cpu"):
     """Load Cross-Encoder model and tokenizer."""
+    if model_name is None:
+        model_name = RERANKER_MODEL
     print(f"🔹 Loading Cross-Encoder: {model_name} on device: {device}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     model = AutoModelForSequenceClassification.from_pretrained(
@@ -130,35 +149,159 @@ def get_cross_encoder(model_name: str = "ncbi/MedCPT-Cross-Encoder", device: str
     ).to(device).eval()
     return tokenizer, model
 
+def split_text_into_overlapping_chunks(
+    text: str,
+    tokenizer,
+    max_tokens: int = 512,
+    overlap_tokens: int = 64,
+):
+    """
+    Split `text` into chunks of exactly `max_tokens` tokens.
+    - Uses a sliding window with step = max_tokens - overlap_tokens.
+    - Forces the final chunk to be the last `max_tokens` tokens (expanding left if needed),
+      so the last chunk is always exactly `max_tokens` tokens.
+    - If the text is <= max_tokens, returns [text].
+
+    Examples:
+      - 1200 tokens -> starts like [0, 448, 688] for 512/64, last chunk covers tokens [688:1200].
+      - 700 tokens  -> chunks at [0:512] and [188:700] (first 512 and last 512).
+    """
+    if not text or not text.strip():
+        return [text]
+
+    if overlap_tokens < 0 or overlap_tokens >= max_tokens:
+        raise ValueError("`overlap_tokens` must be in [0, max_tokens-1].")
+
+    try:
+        tokens = tokenizer.encode(text, add_special_tokens=False)
+        n = len(tokens)
+
+        # If short enough, return as-is
+        if n <= max_tokens:
+            return [text]
+
+        step = max_tokens - overlap_tokens
+        starts = []
+
+        # Sliding windows forward
+        start = 0
+        while start + max_tokens < n:
+            starts.append(start)
+            start += step
+
+        # Force the last chunk to be the *last* max_tokens tokens
+        last_start = max(0, n - max_tokens)
+
+        # Ensure the final start index is exactly `last_start` (even if it
+        # overwrites a previously added start that went too far).
+        if not starts or starts[-1] != last_start:
+            # If the last computed start is beyond last_start, replace it
+            while starts and starts[-1] > last_start:
+                starts.pop()
+            if not starts or starts[-1] != last_start:
+                starts.append(last_start)
+
+        # Deduplicate/ensure strictly increasing
+        dedup_starts = []
+        for s in starts:
+            if not dedup_starts or s > dedup_starts[-1]:
+                dedup_starts.append(s)
+        starts = dedup_starts
+
+        # Build chunks (each exactly max_tokens tokens)
+        chunks = []
+        for s in starts:
+            chunk_tokens = tokens[s:s + max_tokens]
+            # Safety: ensure exactly max_tokens tokens (should be by construction)
+            if len(chunk_tokens) < max_tokens:
+                # pad from the left if ever needed (rare if logic above holds)
+                s = max(0, s - (max_tokens - len(chunk_tokens)))
+                chunk_tokens = tokens[s:s + max_tokens]
+
+            chunk_text = tokenizer.decode(chunk_tokens, skip_special_tokens=True)
+            chunks.append(chunk_text)
+
+        return chunks
+
+    except Exception as e:
+        print(f"Warning: Error in text chunking: {e}. Using original text.")
+        return [text]
 
 def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "cpu"):
-    """Rerank passages using Cross-Encoder model."""
-    pairs = [(query, p) for p in passages]
-    
-    # Avoid OverflowError from huge model_max_length
+    """Rerank passages using Cross-Encoder model with chunking for long texts."""
     max_length = getattr(tokenizer, "model_max_length", 512)
     max_length = max_length if max_length < 100_000 else 512
     
-    encoded = tokenizer.batch_encode_plus(
-        pairs, 
-        padding=True, 
-        truncation=True, 
-        max_length=min(512, max_length),
-        return_tensors="pt"
-    )
-    encoded = {k: v.to(device) for k, v in encoded.items()}
+    # Check if query is too long and truncate if necessary
+    query_tokens_raw = tokenizer.encode(query, add_special_tokens=False)
+    if len(query_tokens_raw) > 300:
+        print(f"⚠️  Warning: Query is very long ({len(query_tokens_raw)} tokens). Truncating to first 300 tokens.")
+        truncated_tokens = query_tokens_raw[:300]
+        query = tokenizer.decode(truncated_tokens, skip_special_tokens=True)
     
-    with torch.no_grad():
-        logits = model(**encoded).logits.squeeze(-1)
-        if logits.dim() > 1:
-            logits = logits[:, 1]  # Pick "relevant" logit for bi-class models
+    # Calculate query tokens to reserve space for query + special tokens
+    query_tokens = len(tokenizer.encode(query, add_special_tokens=True))
+    # Reserve additional tokens for special tokens (CLS, SEP, etc.) - typically 2-3 tokens
+    reserved_tokens = query_tokens + 3
+    max_passage_tokens = max_length - reserved_tokens
     
-    return logits.cpu().numpy()
+    print(f"🔹 Query tokens: {query_tokens}, Reserved: {reserved_tokens}, Available for passages: {max_passage_tokens}")
+    
+    # Ensure we have at least some tokens for the passage
+    if max_passage_tokens < 50:
+        print(f"⚠️  Warning: Query is still very long ({query_tokens} tokens). Using minimal passage length.")
+        max_passage_tokens = 50
+    
+    all_scores = []
+    
+    for passage in passages:
+        # Split passage into overlapping chunks if needed
+        chunks = split_text_into_overlapping_chunks(passage, tokenizer, max_tokens=max_passage_tokens)
+        # Now chunks are sized to fit with the actual query
+        
+        if len(chunks) == 1:
+            # Single chunk - process normally
+            pairs = [(query, passage)]
+        else:
+            # Multiple chunks - create pairs for each chunk
+            pairs = [(query, chunk) for chunk in chunks]
+            print(f"🔹 Split passage into {len(chunks)} overlapping chunks (original length: {len(tokenizer.encode(passage))} tokens)")
+        
+        # Encode all pairs for this passage
+        encoded = tokenizer.batch_encode_plus(
+            pairs, 
+            padding=True, 
+            truncation=True, 
+            max_length=max_length,
+            return_tensors="pt"
+        )
+        encoded = {k: v.to(device) for k, v in encoded.items()}
+        
+        with torch.no_grad():
+            logits = model(**encoded).logits.squeeze(-1)
+            if logits.dim() > 1:
+                logits = logits[:, 1]  # Pick "relevant" logit for bi-class models
+            
+            # Convert to numpy and handle single vs multiple chunks
+            chunk_scores = logits.cpu().numpy()
+            if chunk_scores.ndim == 0:  # Single score
+                chunk_scores = [float(chunk_scores)]
+            else:
+                chunk_scores = chunk_scores.tolist()
+        
+        # Take maximum score across all chunks for this passage
+        max_score = max(chunk_scores)
+        all_scores.append(max_score)
+        
+        if len(chunks) > 1:
+            print(f"🔹 Chunk scores: {[f'{s:.4f}' for s in chunk_scores]} → Max: {max_score:.4f}")
+    
+    return torch.tensor(all_scores).numpy()
 
 
 def rerank_with_model(query: str, results: List[Dict[str, Any]], 
                       split_sentences: bool = False, device: str = "cpu", 
-                      model_type: str = "qwen") -> List[Dict[str, Any]]:
+                      model_type: str = "qwen", model_name: Optional[str] = None) -> List[Dict[str, Any]]:
     """Rerank results using either QwenReranker or Cross-Encoder."""
     if not results:
         return results
@@ -203,16 +346,18 @@ def rerank_with_model(query: str, results: List[Dict[str, Any]],
     
     # Choose reranking model
     if model_type.lower() == "qwen":
-        reranker = QwenReranker(device=device)
+        # Use provided model_name or default to QWEN_RERANKER_MODEL
+        qwen_model = model_name if model_name else QWEN_RERANKER_MODEL
+        reranker = QwenReranker(device=device, model_name=qwen_model)
         scores = reranker.score(query, documents_to_score)
-    elif model_type.lower() == "medcpt":
-        tokenizer, model = get_cross_encoder("ncbi/MedCPT-Cross-Encoder", device)
+    else:
+        # Use provided model_name or default to MEDCPT_RERANKER_MODEL
+        medcpt_model = model_name if model_name else RERANKER_MODEL
+        tokenizer, model = get_cross_encoder(medcpt_model, device)
         scores = ce_rerank(query, documents_to_score, tokenizer, model, device)
         # Clean up models from memory
         del tokenizer, model
         torch.cuda.empty_cache() if torch.cuda.is_available() else None
-    else:
-        raise ValueError(f"Unknown model_type: {model_type}. Use 'qwen' or 'medcpt'")
     
     # Create new results with reranker scores
     reranked_results = []
@@ -290,7 +435,10 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     if pdf_name_filter:
         print(f"🔹 PDF Filter: {pdf_name_filter}")
     
-    print(f"🔹 Using {reranker_model.upper()} reranker on device: {reranker_device}")
+    # Determine reranker type from model name
+    reranker_type = get_reranker_type_from_model(reranker_model)
+    
+    print(f"🔹 Using {reranker_type.upper()} reranker ({reranker_model}) on device: {reranker_device}")
     if split_sentences:
         print(f"🔹 Will split chunks into sentences for reranking")
 
@@ -317,7 +465,7 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     print(f"🔹 Retrieved {len(chunks_hits)} chunks and {len(tables_hits)} tables")
     
     # Rerank using selected model
-    reranked_results = rerank_with_model(query, all_hits, split_sentences, reranker_device, reranker_model)
+    reranked_results = rerank_with_model(query, all_hits, split_sentences, reranker_device, reranker_type, reranker_model)
     
     # Take top_k from reranked results
     final_results = reranked_results[:top_k]
@@ -331,9 +479,11 @@ if __name__ == "__main__":
     query = QUERY
     top_k = TOP_K
     pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
+    pdf_name_filter = None  # e.g. "Leishmaniasis" or None
+
     split_sentences = SPLIT_SENTENCES
     reranker_device = RERANKER_DEVICE
-    reranker_model = RERANKER_MODEL
+    reranker_model = RERANKER_MODEL  # Default to RERANKER_MODEL
     
     rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
          split_sentences=split_sentences, 
