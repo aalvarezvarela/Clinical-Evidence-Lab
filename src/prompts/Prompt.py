@@ -2,9 +2,9 @@
 class Prompt:
 	"""Class to handle prompts for the user and the system."""
 
-	def __init__(self, system_message, user_message):
-		self.system_message = system_message
-		self.user_message = user_message
+	def __init__(self, system_message:str, user_message:str):
+		self.system_message = system_message.strip()
+		self.user_message = user_message.strip()
 
 	def format_user_message(self, **kwargs):
 		return self.user_message.format(**kwargs)
