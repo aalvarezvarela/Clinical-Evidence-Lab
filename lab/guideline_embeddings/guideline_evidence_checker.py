@@ -1,0 +1,291 @@
+import json
+import os
+import sys
+from typing import Any, Dict, List, Optional
+
+import dotenv
+import openai
+
+dotenv.load_dotenv()
+
+REPO_PATH = os.getenv("REPO_PATH", os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(REPO_PATH)
+
+from query_rerankers import rerank_guidelines
+
+from src.prompts.Prompt import Prompt
+from prompts import GUIDELINE_EVIDENCE_CHECKER_PROMPT,OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT
+
+
+def format_evidence_passages(ranked_passages: Dict[int, Dict[str, str]], max_passages: int = 10) -> str:
+    """
+    Format the ranked passages from query_rerankers.py output for the LLM.
+    
+    Args:
+        ranked_passages: Dictionary with integer keys and values containing "text" and "category"
+        max_passages: Maximum number of passages to include
+        
+    Returns:
+        Formatted string of evidence passages
+    """
+    lines = []
+    
+    # Sort by key to maintain ranking order, take only top max_passages
+    sorted_passages = sorted(ranked_passages.items())[:max_passages]
+    
+    for passage_id, passage_data in sorted_passages:
+        text = passage_data.get("text", "")
+        category = passage_data.get("category", "unknown")
+        
+        if text.strip():  # Only include non-empty passages
+            lines.append(f"[ID: {passage_id}] ({category.upper()})")
+            lines.append(f"{text.strip()}")
+            lines.append("")  # Add blank line for readability
+    
+    return "\n".join(lines)
+
+
+def validate_json_response(response_text: str) -> Dict[str, Any]:
+    """
+    Validate and parse the JSON response from the model.
+    
+    Args:
+        response_text: Raw response text from the model
+        
+    Returns:
+        Parsed JSON dictionary
+        
+    Raises:
+        ValueError: If response is not valid JSON or missing required fields
+    """
+    try:
+        # Try to parse as JSON
+        response_data = json.loads(response_text.strip())
+        
+        # Validate required fields for new 4-field structure
+        required_fields = ["assessment_type", "evidence_support", "reason", "passage_ids_to_highlight"]
+        for field in required_fields:
+            if field not in response_data:
+                raise ValueError(f"Missing required field: {field}")
+        
+        # Validate assessment_type field
+        if response_data["assessment_type"] not in ["claim", "question"]:
+            raise ValueError(f"Invalid assessment_type value: {response_data['assessment_type']}. Must be 'claim' or 'question'")
+        
+        # Validate evidence_support field
+        if response_data["evidence_support"] not in ["supported", "partially_supported", "not_supported"]:
+            raise ValueError(f"Invalid evidence_support value: {response_data['evidence_support']}. Must be 'supported', 'partially_supported', or 'not_supported'")
+        
+        # Validate passage_ids_to_highlight is a list
+        if not isinstance(response_data["passage_ids_to_highlight"], list):
+            raise ValueError("passage_ids_to_highlight must be a list")
+        
+        # Ensure all passage IDs are integers
+        response_data["passage_ids_to_highlight"] = [int(id_) for id_ in response_data["passage_ids_to_highlight"]]
+        
+        return response_data
+        
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON response: {e}")
+    except Exception as e:
+        raise ValueError(f"Response validation error: {e}")
+
+
+def evaluate_claim_with_guidelines(
+    user_input: str,
+    ranked_passages: Optional[Dict[int, Dict[str, str]]] = None,
+    query_params: Optional[Dict[str, Any]] = None,
+    max_evidence_passages: int = 10,
+    model: str = "gpt-5",
+    temperature: float = 1,
+    print_evaluation: bool = False
+) -> Dict[str, Any]:
+    """
+    Evaluate whether clinical guideline evidence supports a given user input (claim or question).
+    
+    Args:
+        user_input: The clinical claim or question to evaluate
+        ranked_passages: Pre-retrieved ranked passages. If None, will call query_rerankers
+        query_params: Parameters for query_rerankers.py if ranked_passages is None
+        max_evidence_passages: Maximum number of evidence passages to send to the model
+        model: OpenAI model to use for evaluation
+        temperature: Temperature for model generation (lower = more deterministic)
+        print_evaluation: Whether to print the evaluation process
+        
+    Returns:
+        Dictionary containing the evaluation result with keys:
+        - assessment_type: "claim" or "question"
+        - evidence_support: "supported", "partially_supported", or "not_supported"
+        - reason: Detailed explanation
+        - passage_ids_to_highlight: List of passage IDs that justify the conclusion
+        - raw_response: The raw model response (for debugging)
+    """
+    
+    # Get evidence passages if not provided
+    if ranked_passages is None:
+        if print_evaluation:
+            print("🔹 Retrieving evidence from clinical guidelines...")
+        
+        # Set default query parameters
+        default_params = {
+            "query": user_input,
+            "top_k": 20,
+            "pdf_name_filter": None,
+            "split_sentences": False,
+            "reranker_device": "cuda",
+            "reranker_model": "ncbi/MedCPT-Cross-Encoder"
+        }
+        
+        if query_params:
+            default_params.update(query_params)
+        
+        # Call query_rerankers to get evidence
+        ranked_passages = rerank_guidelines(**default_params)
+    
+    if not ranked_passages:
+        return {
+            "assessment_type": "claim",  # Default assumption
+            "evidence_support": "not_supported",
+            "reason": "No relevant evidence passages were found in the clinical guidelines.",
+            "passage_ids_to_highlight": [],
+            "raw_response": "No evidence retrieved"
+        }
+    
+    # Format evidence for the model
+    evidence_text = format_evidence_passages(ranked_passages, max_evidence_passages)
+    
+    if print_evaluation:
+        print(f"🔹 Evaluating claim with {len(ranked_passages)} evidence passages...")
+        print(f"🔹 Using model: {model}")
+    
+    # Prepare the prompt
+    openai.api_key = os.getenv("OPENAI_API_KEY")
+
+    prompt_obj = GUIDELINE_EVIDENCE_CHECKER_PROMPT
+    messages = prompt_obj.create_completion_messages_for_api_call(
+        user_input=user_input,
+        evidence_passages=evidence_text
+    )
+    
+    # Configure service tier for different models
+    service_tier = "flex" if model.lower().startswith("gpt-5") else "default"
+    service_tier = "default"
+
+    try:       
+        # Call the OpenAI API
+        response = openai.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            service_tier=service_tier,
+            max_completion_tokens=1500,
+            response_format= {"type": "json_schema", "json_schema": OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT}
+        )
+        
+        raw_response = response.choices[0].message.content
+        if raw_response is None:
+            raw_response = ""
+        else:
+            raw_response = raw_response.strip()
+        
+        if print_evaluation:
+            print(f"\n📋 Model evaluation result:")
+            print(raw_response)
+            print("\n" + "─" * 80 + "\n")
+        
+        # Validate and parse the JSON response
+        try:
+            evaluation_result = validate_json_response(raw_response)
+            evaluation_result["raw_response"] = raw_response
+            
+            # Validate that highlighted passage IDs exist in the original passages
+            valid_ids = set(ranked_passages.keys())
+            evaluation_result["passage_ids_to_highlight"] = [
+                id_ for id_ in evaluation_result["passage_ids_to_highlight"] 
+                if id_ in valid_ids
+            ]
+            
+            return evaluation_result
+            
+        except ValueError as e:
+            # If JSON parsing fails, return a fallback response
+            print(f"⚠️ Warning: Failed to parse model response as JSON: {e}")
+            return {
+                "assessment_type": "claim",  # Default assumption
+                "evidence_support": "not_supported",
+                "reason": f"Model response parsing failed: {str(e)}. Raw response: {raw_response}",
+                "passage_ids_to_highlight": [],
+                "raw_response": raw_response
+            }
+    
+    except Exception as e:
+        print(f"❌ Error calling OpenAI API: {e}")
+        return {
+            "assessment_type": "claim",  # Default assumption
+            "evidence_support": "not_supported", 
+            "reason": f"API call failed: {str(e)}",
+            "passage_ids_to_highlight": [],
+            "raw_response": f"API Error: {str(e)}"
+        }
+
+
+def print_evaluation_summary(evaluation_result: Dict[str, Any], user_input: str) -> None:
+    """
+    Print a formatted summary of the evaluation result.
+    
+    Args:
+        evaluation_result: The result from evaluate_claim_with_guidelines
+        user_input: The original user input (claim or question) that was evaluated
+    """
+    print("\n" + "=" * 80)
+    print("CLINICAL GUIDELINE EVIDENCE EVALUATION")
+    print("=" * 80)
+    
+    # Display input type and content
+    input_type = evaluation_result.get('assessment_type', 'unknown').upper()
+    print(f"\n📋 USER {input_type}:")
+    print(f"{user_input}")
+    
+    # Display all 4 fields
+    print(f"\n🔍 INPUT TYPE: {evaluation_result.get('assessment_type', 'unknown')}")
+    print(f"\n✅ EVIDENCE SUPPORT: {evaluation_result.get('evidence_support', 'unknown')}")
+    print(f"\n REASONING:")
+    print(f"{evaluation_result.get('reason', 'No reasoning provided')}")
+    
+    if evaluation_result.get('passage_ids_to_highlight'):
+        print(f"\n HIGHLIGHTED PASSAGES (IDs): {evaluation_result['passage_ids_to_highlight']}")
+    else:
+        print(f"\n HIGHLIGHTED PASSAGES: None identified")
+    
+    print("\n" + "=" * 80 + "\n")
+
+
+# Example usage and testing
+if __name__ == "__main__":
+    # Example claim for testing
+    test_claim = """
+    Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
+    typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
+    """
+    test_claim = "What is the recommended dosage regimen of liposomal amphotericin B (AmBisome) for the treatment of cutaneous leishmaniasis according to clinical guidelines?"
+    print("🧪 Testing Guideline Evidence Checker...")
+    
+    # Evaluate the claim
+    result = evaluate_claim_with_guidelines(
+        user_input=test_claim.strip(),
+        max_evidence_passages=8,
+        print_evaluation=True
+    )
+    
+    # Print formatted results
+    print_evaluation_summary(result, test_claim.strip())
+    
+    # Also print the raw JSON for API integration
+    print("📄 JSON OUTPUT (for API integration):")
+    json_output = {
+        "assessment_type": result["assessment_type"],
+        "evidence_support": result["evidence_support"],
+        "reason": result["reason"],
+        "passage_ids_to_highlight": result["passage_ids_to_highlight"]
+    }
+    print(json.dumps(json_output, indent=2, ensure_ascii=False))
