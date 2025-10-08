@@ -1,7 +1,8 @@
+import ast
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import chromadb
 import dotenv
@@ -34,7 +35,7 @@ Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous le
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 20
 TOP_K_tables = 7
-TOP_K_chunks = 25
+TOP_K_chunks = 30
 USE_RERANKER = True       # Whether to use reranking
 SPLIT_SENTENCES = False   # Whether to split chunks into sentences for reranking
 RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"
@@ -43,7 +44,9 @@ RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"
 QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # QwenReranker model name
 
 
-RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder" # MedCPT Cross-Encoder model name
+RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"
+# RERANKER_MODEL = "Alibaba-NLP/gte-large-en-v1.5"
+# MedCPT Cross-Encoder model name
 # Alternative reranker options:
 # QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # Qwen LLM-based reranker
 # MEDCPT_RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"  # Original MedCPT Cross-Encoder
@@ -423,11 +426,55 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         print("-" * 80)
 
 
+
+def to_pos_text_category(
+    data: Union[str, List[dict]],
+    key_mode: str = "rank"  # "rank" -> 0..N-1 keys; "pdf_position" -> use metadata.position
+) -> Dict[int, Dict[str, str]]:
+    """
+    Convert the retrieval output into:
+      { pos: {"text": <document text>, "category": "table"|"chunk"} }
+
+    Args:
+        data: Either the Python list of hits (list[dict]) you already have,
+              or a string with the printed Python repr of that list
+              (we'll parse it safely with ast.literal_eval).
+        key_mode:
+            - "rank": keys are 0..N-1 in the current order (recommended, unique).
+            - "pdf_position": keys are `metadata.position` from each item.
+                              If duplicates occur, later items overwrite earlier ones.
+
+    Returns:
+        dict[int, dict]
+    """
+    # Allow passing the printed list as a string (that block at the end of your log)
+    if isinstance(data, str):
+        data = ast.literal_eval(data)
+
+    if not isinstance(data, list):
+        raise TypeError("Expected a list of dicts or a string representation of it.")
+
+    out: Dict[int, Dict[str, str]] = {}
+    for idx, item in enumerate(data):
+        # Extract text and category
+        text = item.get("document", "")
+        section = item.get("section") or item.get("metadata", {}).get("section", "")
+        category = "table" if section == "tables" else "main text chunk"
+
+        # Choose dict key
+        if key_mode == "pdf_position":
+            pos_key = int(item.get("metadata", {}).get("position"))
+        else:  # "rank"
+            pos_key = idx
+
+        out[pos_key] = {"text": text, "category": category}
+
+    return out
+
 def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K, 
          pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
          split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
          reranker_model: str = RERANKER_MODEL):
-    
     
     print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
     print(f"🔹 Model: {MODEL_ID}")
@@ -471,6 +518,11 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     final_results = reranked_results[:top_k]
     
     pretty_print(final_results, query, show_reranker_score=True)
+    
+    formatted_output = to_pos_text_category(final_results, key_mode="rank")
+    
+    return formatted_output
+    
         
 
 
@@ -479,19 +531,14 @@ if __name__ == "__main__":
     query = QUERY
     top_k = TOP_K
     pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
-    pdf_name_filter = None  # e.g. "Leishmaniasis" or None
+    # pdf_name_filter = None  # e.g. "Leishmaniasis" or None
 
     split_sentences = SPLIT_SENTENCES
     reranker_device = RERANKER_DEVICE
     reranker_model = RERANKER_MODEL  # Default to RERANKER_MODEL
     
-    rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
+    results = rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
          split_sentences=split_sentences, 
          reranker_device=reranker_device, reranker_model=reranker_model)
 
-    if split_sentences:
-        
-        print("\n🔹 Running again without sentence splitting for comparison...\n")
-        rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
-         split_sentences=False, 
-         reranker_device=reranker_device, reranker_model=reranker_model)
+    
