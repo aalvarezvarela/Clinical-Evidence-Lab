@@ -241,6 +241,6 @@ if __name__ == "__main__":
         main(sys.argv[1], sys.argv[2])
     else:
         pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
-        pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
-        pdf_path = '/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/Thyroid Carcinoma.pdf'
+        # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
+        # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
         main(pdf_path)
