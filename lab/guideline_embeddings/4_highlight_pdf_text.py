@@ -107,6 +107,90 @@ class FuzzyHit:
     context_right: str
 
 
+def find_best_text_fragment_by_density(
+    full_text: str,
+    query: str,
+    fragment_size_multiplier: float = 1.1,
+    case_insensitive: bool = True,
+    min_fragment_size: int = 500,
+) -> Tuple[str, int]:
+    """
+    Find the most promising text fragment using word density analysis.
+    Returns (fragment_text, start_offset_in_full_text).
+    """
+    if not full_text or not query:
+        return full_text, 0
+    
+    # Normalize for analysis
+    def _normalize(s: str) -> str:
+        s = re.sub(r"\s+", " ", s).strip()
+        return s.lower() if case_insensitive else s
+    
+    norm_text = _normalize(full_text)
+    norm_query = _normalize(query)
+    
+    # Calculate target fragment size
+    target_size = max(
+        min_fragment_size,
+        int(len(norm_query) * fragment_size_multiplier)
+    )
+    
+    # If text is already small enough, return as-is
+    if len(norm_text) <= target_size:
+        return full_text, 0
+    
+    # Extract unique words from query (filter out very short words)
+    query_words = [w for w in norm_query.split() if len(w) >= 2]
+    if not query_words:
+        # Fallback: return first fragment
+        return full_text[:target_size], 0
+    
+    # Create sliding window to find word density
+    window_size = target_size // 2  # Overlap windows for better coverage
+    best_score = -1
+    best_start = 0
+    
+    for start in range(0, len(norm_text) - target_size + 1, window_size):
+        fragment = norm_text[start:start + target_size]
+        
+        # Count query words in this fragment
+        word_matches = 0
+        total_query_chars = 0
+        
+        for word in query_words:
+            count = fragment.count(word)
+            word_matches += count
+            total_query_chars += count * len(word)
+        
+        # Score based on word frequency and character coverage
+        density_score = word_matches * 10 + total_query_chars
+        
+        if density_score > best_score:
+            best_score = density_score
+            best_start = start
+    
+    # Extract the best fragment from original text, mapping normalized indices back
+    # Simple approach: find approximate position in original text
+    chars_before = best_start
+    chars_after = target_size
+    
+    # Find approximate start position in original text
+    orig_start = 0
+    norm_chars_counted = 0
+    for i, char in enumerate(full_text):
+        if norm_chars_counted >= chars_before:
+            orig_start = i
+            break
+        if not char.isspace() or norm_chars_counted == 0 or full_text[i-1] != ' ':
+            norm_chars_counted += 1 if char != ' ' else 1
+    
+    # Extract fragment from original text
+    orig_end = min(len(full_text), orig_start + target_size + 200)  # Add buffer for normalization differences
+    fragment = full_text[orig_start:orig_end]
+    
+    return fragment, orig_start
+
+
 def find_best_fuzzy_match(
     full_text: str,
     query: str,
@@ -114,21 +198,36 @@ def find_best_fuzzy_match(
     context_chars: int = 80,
     case_insensitive: bool = True,
     max_candidates: int = 2000,
+    use_density_optimization: bool = True,
 ) -> Optional[FuzzyHit]:
     """
     Find the closest substring in full_text to query.
     threshold is a percentage similarity [0..100].
     Returns None if no match reaches the threshold.
+    
+    If use_density_optimization is True, first finds the most promising text fragment
+    using word density analysis to speed up processing.
     """
     if not full_text or not query:
         return None
+
+    # Optimize by finding the best text fragment first
+    search_text = full_text
+    text_offset = 0
+    
+    if use_density_optimization and len(full_text) > len(query) * 3:
+        search_text, text_offset = find_best_text_fragment_by_density(
+            full_text, query, 
+            fragment_size_multiplier=1.1,
+            case_insensitive=case_insensitive
+        )
 
     # Normalize whitespace to improve robustness
     def _normalize(s: str) -> str:
         s = re.sub(r"\s+", " ", s).strip()
         return s.lower() if case_insensitive else s
 
-    norm_text = _normalize(full_text)
+    norm_text = _normalize(search_text)
     norm_query = _normalize(query)
 
     # Convert similarity threshold to a max Levenshtein distance for fuzzysearch
@@ -164,14 +263,6 @@ def find_best_fuzzy_match(
     if best is None or best_score < threshold:
         return None
 
-    # Map indices back to the original full_text
-    # We normalized only by case and collapsed whitespace equally on both,
-    # so we return the matched normalized slice. If you need exact original
-    # text slice, you can run the same normalization on full_text and keep a
-    # map of char indices. In practice, this normalized slice is usually fine.
-    # To give useful context, we take from the normalized text, then re-extract
-    # from the original text by approximate alignment around the region.
-
     # Basic context on normalized text
     left_i = max(0, best.start - context_chars)
     right_i = min(len(norm_text), best.end + context_chars)
@@ -179,10 +270,14 @@ def find_best_fuzzy_match(
     norm_right = norm_text[best.end:right_i]
     norm_match = norm_text[best.start:best.end]
 
+    # Adjust positions to account for text fragment offset
+    adjusted_start = best.start + text_offset
+    adjusted_end = best.end + text_offset
+
     # Return normalized version for consistency
     return FuzzyHit(
-        start=best.start,
-        end=best.end,
+        start=adjusted_start,
+        end=adjusted_end,
         matched_text=norm_match,
         score=best_score,
         context_left=norm_left,
@@ -262,7 +357,7 @@ def highlight_text_in_pdf(
         for raw_text in unmatched_texts:
             found_fuzzy_match = False
             import time
-            
+
             # Pre-filter for long queries: check if enough words are present
             words = raw_text.split()
             if len(words) >= 5:
@@ -292,6 +387,9 @@ def highlight_text_in_pdf(
                 
                 print(f"  Searching page {page.number + 1} for fuzzy match of '{raw_text[:50]}...'")
                 start = time.time()
+                # Use density-optimized fuzzy matching (automatically finds best text fragment)
+                if page.number == 42:
+                    pass
                 fuzzy_hit = find_best_fuzzy_match(
                     page_text, 
                     raw_text, 
