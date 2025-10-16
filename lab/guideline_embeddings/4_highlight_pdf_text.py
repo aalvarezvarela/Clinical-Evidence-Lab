@@ -259,23 +259,48 @@ def highlight_text_in_pdf(
         # Convert fuzzy_threshold from 0.0-1.0 to 0-100 scale
         threshold_percent = fuzzy_threshold * 100
         
-        # Extract full document text for fuzzy matching
-        full_doc_text = ""
-        for page in doc:
-            full_doc_text += page.get_text(flags=flags) + "\n"
-        
         for raw_text in unmatched_texts:
-            fuzzy_hit = find_best_fuzzy_match(
-                full_doc_text, 
-                raw_text, 
-                threshold=threshold_percent,
-                case_insensitive=not case_sensitive
-            )
+            found_fuzzy_match = False
+            import time
             
-            if fuzzy_hit:
-                # Search for the fuzzy matched text across all pages
-                found_fuzzy_match = False
-                for page in doc:
+            # Pre-filter for long queries: check if enough words are present
+            words = raw_text.split()
+            if len(words) >= 5:
+                # Need 80% of words to be present in the page
+                min_words_required = int(len(words) * 0.8)
+            else:
+                min_words_required = 0  # Skip pre-filtering for short queries
+            
+            # Search page by page for fuzzy matches
+            for page in doc:
+                page_text = page.get_text(flags=flags)
+                
+                # Pre-filter: check word presence for long queries
+                if min_words_required > 0:
+                    page_text_lower = page_text.lower() if not case_sensitive else page_text
+                    raw_text_lower = raw_text.lower() if not case_sensitive else raw_text
+                    words_lower = raw_text_lower.split()
+                    
+                    words_found = 0
+                    for word in words_lower:
+                        if word in page_text_lower:
+                            words_found += 1
+                    
+                    if words_found < min_words_required:
+                        print(f"  Skipping page {page.number + 1} for '{raw_text[:50]}...' - only {words_found}/{len(words)} words found (need {min_words_required})")
+                        continue
+                
+                print(f"  Searching page {page.number + 1} for fuzzy match of '{raw_text[:50]}...'")
+                start = time.time()
+                fuzzy_hit = find_best_fuzzy_match(
+                    page_text, 
+                    raw_text, 
+                    threshold=threshold_percent,
+                    case_insensitive=not case_sensitive
+                )
+                print(f"    Search took {time.time() - start:.2f} seconds")
+                
+                if fuzzy_hit:
                     # Try to highlight the fuzzy matched text
                     quads = page.search_for(fuzzy_hit.matched_text, quads=True, flags=flags)
                     
@@ -289,26 +314,26 @@ def highlight_text_in_pdf(
                         break  # Exit after finding the first fuzzy match
                     
                     # If direct search fails, try searching for substrings of the matched text
-                    if not found_fuzzy_match:
-                        words = fuzzy_hit.matched_text.split()
-                        if len(words) >= 2:
-                            # Try searching for the first few words
-                            for word_count in [min(3, len(words)), min(5, len(words)), len(words)]:
-                                partial_text = " ".join(words[:word_count])
-                                quads = page.search_for(partial_text, quads=True, flags=flags)
-                                if quads:
-                                    annot = page.add_highlight_annot(quads)
-                                    annot.set_colors(stroke=(1, 0.5, 0))  # orange for fuzzy matches
-                                    annot.update()
-                                    total_annots += 1
-                                    found_fuzzy_match = True
-                                    print(f"Fuzzy match found (partial, score: {fuzzy_hit.score:.1f}%): '{raw_text[:50]}...' -> '{partial_text[:50]}...'")
-                                    break
-                        if found_fuzzy_match:
-                            break  # Exit page loop if found
-                
-                if found_fuzzy_match:
-                    texts_found.add(raw_text)
+                    words = fuzzy_hit.matched_text.split()
+                    if len(words) >= 2:
+                        # Try searching for the first few words
+                        for word_count in [min(3, len(words)), min(5, len(words)), len(words)]:
+                            partial_text = " ".join(words[:word_count])
+                            quads = page.search_for(partial_text, quads=True, flags=flags)
+                            if quads:
+                                annot = page.add_highlight_annot(quads)
+                                annot.set_colors(stroke=(1, 0.5, 0))  # orange for fuzzy matches
+                                annot.update()
+                                total_annots += 1
+                                found_fuzzy_match = True
+                                print(f"Fuzzy match found (partial, score: {fuzzy_hit.score:.1f}%): '{raw_text[:50]}...' -> '{partial_text[:50]}...'")
+                                break
+                    
+                    if found_fuzzy_match:
+                        break  # Exit page loop if found
+            
+            if found_fuzzy_match:
+                texts_found.add(raw_text)
 
     # Final unmatched texts
     final_unmatched = [text for text in texts_to_highlight if text and text not in texts_found]
