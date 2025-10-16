@@ -417,37 +417,6 @@ def highlight_text_in_pdf(
     return total_annots
 
 
-
-
-
-def simple_highlight_test():
-    """Simple test function for basic highlighting functionality."""
-    test = """ecause the ASCO guideline a priori criteria to include
-evidence in this guideline were not met for local therapy
-and the original 2014 recommendations were developed
-with formal exper"""
-    
-    # Set these variables to configure the highlighting
-    input_pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
-    output_pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/IDSA/Leishmaniasis_highlighted.pdf"
-    texts_to_highlight = ["RESULTS", test]  # Add texts to highlight
-    case_sensitive = True  # Set to True for case-sensitive matching
-    whole_words = False  # Set to True to match whole words only
-    fuzzy_fallback = True  # Enable fuzzy matching fallback
-    fuzzy_threshold = 0.8  # Similarity threshold for fuzzy matching
-    
-    count = highlight_text_in_pdf(
-        input_pdf_path=input_pdf_path,
-        output_pdf_path=output_pdf_path,
-        texts_to_highlight=texts_to_highlight,
-        case_sensitive=case_sensitive,
-        whole_words=whole_words,
-        fuzzy_fallback=fuzzy_fallback,
-        fuzzy_threshold=fuzzy_threshold,
-    )
-    print(f"Simple test done. Created {count} highlight annotation(s).")
-
-
 if __name__ == "__main__":
     
     test = """ecause the ASCO guideline a priori criteria to include

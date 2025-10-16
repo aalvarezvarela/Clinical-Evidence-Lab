@@ -115,7 +115,7 @@ def pdf_to_embeddings(
     
     # 4) Process tables
     table_to_text, all_records_table_to_text, clean_text = process_tables(
-        text=expanded_text,
+        text=md_text,
         keep_captions=keep_table_captions,
         insert_placeholder=insert_table_placeholder
     )
@@ -161,9 +161,12 @@ def pdf_to_embeddings(
     
     # 9) Create table embeddings
     print("Computing table embeddings...")
+    #expand abbreviations of table texts 
+    table_to_text_exp = [expand_abbreviations_excluding_parens(t, abbr_map) for t in table_to_text]
+    
     table_embeddings = encode_texts(
         model=embedder,
-        texts=table_to_text,
+        texts=table_to_text_exp,
         batch_size=batch_size,
         normalize=True,
     )
@@ -204,9 +207,9 @@ def pdf_to_embeddings(
             "embeddings": chunk_embeddings,        # np.ndarray [n_chunks, d]
         },
         "tables": {
-            "texts": table_to_text,                # list[str], one per table serialization
+            "texts": table_to_text_exp,                # list[str], one per table serialization. Expanded to LLMs
             "embeddings": table_embeddings,        # np.ndarray [n_tables, d]
-            "original_texts": all_records_table_to_text,  # table in json format, with columns and values. Perfect for retrieving
+            "original_texts": all_records_table_to_text,  # table in json format, with columns and values. Perfect for retrieving. Not Expanded
         },
         "expanded_text": {
             "text": truncated_text,

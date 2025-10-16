@@ -392,7 +392,8 @@ def process_tables(
     return all_sentences, all_records, clean_text
 
 
-def expand_abbreviations_excluding_parens(text: str, abbr_map: dict, case_insensitive: bool = False) -> str:
+def expand_abbreviations_excluding_parens(full_text: str, abbr_map: dict, case_insensitive: bool = False) -> str:
+    text = full_text
     text = ' ' + text.strip() + ' ' # Padding to simplify boundary conditions, no alphanum at start or end
     # Build mapping from key -> long form
     if case_insensitive:
