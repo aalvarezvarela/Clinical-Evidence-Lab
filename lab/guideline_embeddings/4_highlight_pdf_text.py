@@ -17,7 +17,7 @@ from html import unescape
 from typing import List, Optional, Tuple
 
 import fitz  # PyMuPDF
-from fuzzysearch import find_near_matches
+from rapidfuzz import fuzz, process
 from rapidfuzz.distance import Levenshtein
 
 
@@ -146,7 +146,7 @@ def find_best_text_fragment_by_density(
         return full_text[:target_size], 0
     
     # Create sliding window to find word density
-    window_size = target_size // 2  # Overlap windows for better coverage
+    window_size = 50  # Overlap windows for better coverage
     best_score = -1
     best_start = 0
     
@@ -188,6 +188,7 @@ def find_best_text_fragment_by_density(
     orig_end = min(len(full_text), orig_start + target_size + 200)  # Add buffer for normalization differences
     fragment = full_text[orig_start:orig_end]
     
+
     return fragment, orig_start
 
 
@@ -197,7 +198,6 @@ def find_best_fuzzy_match(
     threshold: float = 85.0,
     context_chars: int = 80,
     case_insensitive: bool = True,
-    max_candidates: int = 2000,
     use_density_optimization: bool = True,
 ) -> Optional[FuzzyHit]:
     """
@@ -218,70 +218,38 @@ def find_best_fuzzy_match(
     if use_density_optimization and len(full_text) > len(query) * 3:
         search_text, text_offset = find_best_text_fragment_by_density(
             full_text, query, 
-            fragment_size_multiplier=1.1,
-            case_insensitive=case_insensitive
+            fragment_size_multiplier=1.2,
+            case_insensitive=case_insensitive,
         )
 
-    # Normalize whitespace to improve robustness
-    def _normalize(s: str) -> str:
-        s = re.sub(r"\s+", " ", s).strip()
-        return s.lower() if case_insensitive else s
+    txt = search_text.lower() if case_insensitive else search_text
+    q = query.lower() if case_insensitive else query
 
-    norm_text = _normalize(search_text)
-    norm_query = _normalize(query)
-
-    # Convert similarity threshold to a max Levenshtein distance for fuzzysearch
-    # score = 100 * (1 - dist/len(query))  =>  dist = len(query) * (1 - score/100)
-    max_dist = int(len(norm_query) * (1.0 - threshold / 100.0))
-
-    # Guard for very strict thresholds on short queries
-    max_dist = max(0, max_dist)
-
-    # Find candidate near-matches
-    # note: find_near_matches returns all segments within max_dist edits
-    matches = find_near_matches(
-        norm_query,
-        norm_text,
-        max_l_dist=max_dist,
-    )
-    if not matches:
+    # 3) get best substring + score in a single call
+    # returns an Alignment with fields: src_start, src_end, dest_start, dest_end, score
+    align = fuzz.partial_ratio_alignment(q, txt, score_cutoff=threshold)
+    if align is None:
         return None
 
-    # Score each candidate precisely and pick the best
-    best = None
-    best_score = -1.0
+    start_local = align.dest_start
+    end_local = align.dest_end
+    score = align.score
 
-    for m in matches:
-        # Compute normalized similarity on the original substring length
-        cand = norm_text[m.start:m.end]
-        # normalized_similarity returns [0..100]
-        score = 100.0 * (1.0 - Levenshtein.normalized_distance(norm_query, cand))
-        if score > best_score:
-            best_score = score
-            best = m
+    # 4) map back to original full_text
+    start = start_local + text_offset
+    end = end_local + text_offset
 
-    if best is None or best_score < threshold:
-        return None
+    matched_text = full_text[start:end]
+    left = full_text[max(0, start - context_chars):start]
+    right = full_text[end:min(len(full_text), end + context_chars)]
 
-    # Basic context on normalized text
-    left_i = max(0, best.start - context_chars)
-    right_i = min(len(norm_text), best.end + context_chars)
-    norm_left = norm_text[left_i:best.start]
-    norm_right = norm_text[best.end:right_i]
-    norm_match = norm_text[best.start:best.end]
-
-    # Adjust positions to account for text fragment offset
-    adjusted_start = best.start + text_offset
-    adjusted_end = best.end + text_offset
-
-    # Return normalized version for consistency
     return FuzzyHit(
-        start=adjusted_start,
-        end=adjusted_end,
-        matched_text=norm_match,
-        score=best_score,
-        context_left=norm_left,
-        context_right=norm_right,
+        start=start,
+        end=end,
+        matched_text=matched_text,
+        score=score,
+        context_left=left,
+        context_right=right,
     )
 
 
@@ -382,21 +350,22 @@ def highlight_text_in_pdf(
                             words_found += 1
                     
                     if words_found < min_words_required:
-                        print(f"  Skipping page {page.number + 1} for '{raw_text[:50]}...' - only {words_found}/{len(words)} words found (need {min_words_required})")
+                        print(f"  Skipping page {int(page.number) + 1} for '{raw_text[:50]}...' - only {words_found}/{len(words)} words found (need {min_words_required})")
                         continue
-                
-                print(f"  Searching page {page.number + 1} for fuzzy match of '{raw_text[:50]}...'")
+
+                print(f"  Searching page {int(page.number) + 1} for fuzzy match of '{raw_text[:50]}...'")
                 start = time.time()
-                # Use density-optimized fuzzy matching (automatically finds best text fragment)
-                if page.number == 42:
+                if page.number ==42:
                     pass
+                # Use density-optimized fuzzy matching (automatically finds best text fragment)
                 fuzzy_hit = find_best_fuzzy_match(
                     page_text, 
                     raw_text, 
                     threshold=threshold_percent,
-                    case_insensitive=not case_sensitive
+                    case_insensitive=not case_sensitive,
+                    use_density_optimization=False,
                 )
-                print(f"    Search took {time.time() - start:.2f} seconds")
+                print(f"Search took {time.time() - start:.2f} seconds")
                 
                 if fuzzy_hit:
                     # Try to highlight the fuzzy matched text
@@ -404,7 +373,7 @@ def highlight_text_in_pdf(
                     
                     if quads:
                         annot = page.add_highlight_annot(quads)
-                        annot.set_colors(stroke=(1, 0.5, 0))  # orange for fuzzy matches
+                        annot.set_colors(stroke=(1, 1, 0))  # yellow
                         annot.update()
                         total_annots += 1
                         found_fuzzy_match = True
@@ -420,7 +389,7 @@ def highlight_text_in_pdf(
                             quads = page.search_for(partial_text, quads=True, flags=flags)
                             if quads:
                                 annot = page.add_highlight_annot(quads)
-                                annot.set_colors(stroke=(1, 0.5, 0))  # orange for fuzzy matches
+                                annot.set_colors(stroke=(1, 1, 0))  # yellow for fuzzy matches
                                 annot.update()
                                 total_annots += 1
                                 found_fuzzy_match = True
