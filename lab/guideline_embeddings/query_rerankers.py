@@ -24,7 +24,7 @@ from src.rerankers.QwenReranker import QwenReranker
 # Configuration variables (edit these)
 # ------------------------------------------------------------------------------
 
-CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/chroma_db"
+CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
 MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
 
 QUERY = """
@@ -381,7 +381,6 @@ def rerank_with_model(query: str, results: List[Dict[str, Any]],
     print(f"🔹 Reranking completed in {time.time() - start_time:.2f} seconds.")
     return reranked_results
 
-
 def pretty_print(results: list[dict], query: str, show_reranker_score: bool = False) -> None:
     print("\nQuery:", query)
     if not results:
@@ -389,7 +388,6 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         return
     print(f"Top {len(results)} results")
     if show_reranker_score:
-        # Try to get the reranker model from the first result
         first_model = results[0].get("reranker_model", "Unknown") if results else "Unknown"
         print(f"Results ranked by {first_model.upper()} reranker score:")
     print("=" * 80)
@@ -403,14 +401,10 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         reranker_score = r.get("reranker_score", None)
         reranker_model = r.get("reranker_model", None)
         sentence_idx = r.get("sentence_index", None)
-        
         snippet = (r["document"] or "")[:600].replace("\n", " ")
         if len(r["document"] or "") > 600:
             snippet += "..."
-        
-        # Build the info line
         info_parts = [f"pdf_name={pdf_name}", f"section={section}", f"position={position}"]
-        
         if reranker_score is not None:
             model_suffix = f"({reranker_model})" if reranker_model else ""
             info_parts.append(f"reranker_score={reranker_score:.4f}{model_suffix}")
@@ -420,10 +414,16 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
             info_parts.append(f"distance={distance:.4f}")
         if sentence_idx is not None:
             info_parts.append(f"sentence={sentence_idx}")
-        
+
         print(f"{i}. {' | '.join(info_parts)}")
         print(f"    {snippet}")
+        # Add this to print original_table_text if it's a table
+        if section == "tables":
+            original_table = meta.get("original_table_text", None)
+            if original_table:
+                print(f"    ORIGINAL TABLE: {original_table}")
         print("-" * 80)
+
 
 
 
@@ -450,24 +450,28 @@ def to_pos_text_category(
     # Allow passing the printed list as a string (that block at the end of your log)
     if isinstance(data, str):
         data = ast.literal_eval(data)
-
     if not isinstance(data, list):
         raise TypeError("Expected a list of dicts or a string representation of it.")
 
     out: Dict[int, Dict[str, str]] = {}
     for idx, item in enumerate(data):
-        # Extract text and category
         text = item.get("document", "")
         section = item.get("section") or item.get("metadata", {}).get("section", "")
         category = "table" if section == "tables" else "main text chunk"
 
-        # Choose dict key
-        if key_mode == "pdf_position":
-            pos_key = int(item.get("metadata", {}).get("position"))
-        else:  # "rank"
-            pos_key = idx
+        pos_key = int(item.get("metadata", {}).get("position")) if key_mode == "pdf_position" else idx
 
-        out[pos_key] = {"text": text, "category": category}
+        # Add original table text if table
+        entry = {"text": text, "category": category, "original_text": None}
+        
+        if category == "main text chunk":
+            entry["original_text"] = item["metadata"].get("original_text", None)
+        
+        if section == "tables":
+            entry["original_table_text"] = item["metadata"].get("original_table_text")
+        else:
+            entry["original_table_text"] = None
+        out[pos_key] = entry
 
     return out
 

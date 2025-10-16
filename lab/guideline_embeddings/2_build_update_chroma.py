@@ -1,7 +1,8 @@
 import os
 import pickle
+import re
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Union
 
 import chromadb
 from chromadb.config import Settings
@@ -22,6 +23,31 @@ def _pdf_exists_in_collection(collection, pdf_name: str) -> bool:
         return len(results.get("ids", [])) > 0
     except Exception:
         return False
+
+
+def join_row_values(rec: Dict) -> str:
+    # Join all values in a row dictionary with '||' if other than None or empty
+    joined = "||".join(v.strip() for v in rec.values() if v.strip())
+    return joined
+
+def serialize_tables_values_only(
+    table_records: List[Dict],
+) -> List[str]:
+    """
+    Returns one string per table:
+      row1_values_joined || row2_values_joined ... joined by '\n'
+    Handles:
+      - Nested shape: List[List[Dict]]  (preferred)
+      - Flat  shape:  List[Dict] with len == n_tables (fallback)
+    """
+    # Case 1: already grouped per table
+    
+    out: List[str] = []
+    for tbl in table_records:  # tbl is List[Dict]
+        rows = join_row_values(tbl)
+        out.append(rows)
+
+    return out
 
 
 def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
@@ -50,7 +76,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
     chunk_embs = payload["chunks"]["embeddings"]
     if len(chunk_texts) > 0 and not already_chunks:
         ids = [_mk_id(pdf_name, "chunks", i) for i in range(len(chunk_texts))]
-        metas = [{"pdf_name": pdf_name, "section": "chunks", "position": i, "model_id": model_id}
+        metas = [{"pdf_name": pdf_name, "section": "chunks", "position": i, "model_id": model_id, 'original_text': payload["chunks"]["original_texts"][i]}
                  for i in range(len(chunk_texts))]
         col_chunks.add(
             ids=ids,
@@ -62,10 +88,22 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
     # --- Tables ---
     table_texts = payload["tables"]["texts"]
     table_embs = payload["tables"]["embeddings"]
+    table_records = payload["tables"]["original_texts"]
+    original_table_values = serialize_tables_values_only(table_records)
     if len(table_texts) > 0 and not already_tables:
         ids = [_mk_id(pdf_name, "tables", i) for i in range(len(table_texts))]
-        metas = [{"pdf_name": pdf_name, "section": "tables", "position": i, "model_id": model_id}
-                 for i in range(len(table_texts))]
+        # metas = [{"pdf_name": pdf_name, "section": "tables", "position": i, "model_id": model_id}
+        #          for i in range(len(table_texts))]
+        metas = [
+            {
+                "pdf_name": pdf_name,
+                "section": "tables",
+                "position": i,
+                "model_id": model_id,
+                "original_table_text": original_table_values[i],  
+            }
+            for i in range(len(table_texts))
+        ]
         col_tables.add(
             ids=ids,
             embeddings=[e.tolist() for e in table_embs],
@@ -120,7 +158,7 @@ if __name__ == "__main__":
     import dotenv
     dotenv.load_dotenv()
     REPO_PATH = os.getenv("REPO_PATH", "../../")
-    pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/"
-    chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/chroma_db/"
+    pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/"
+    chroma_dir = f"{pkl_folder}/chroma_db/"
 
     build_chroma_from_pickles(pkl_folder, chroma_dir)

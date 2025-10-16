@@ -138,10 +138,12 @@ def pdf_to_embeddings(
     chunks = list(chunks_iter)
     
     chunks_to_embed = []
+    original_texts = []
     for ch in chunks:
         ctx_text = chunker.contextualize(chunk=ch)  # enriched with headings/captions
         chunks_to_embed.append(ctx_text)
-    
+        original_texts.append(ch.text)  # keep track of original text
+
     print(f"✓ Created {len(chunks_to_embed)} chunks")
     
     # 7) Load embedding model
@@ -197,13 +199,14 @@ def pdf_to_embeddings(
         "tokenizer_id": embed_model_id,
         "max_tokens": max_tokens,
         "chunks": {
+            "original_texts": original_texts,  # list[str], original chunk texts
             "texts": chunks_to_embed,               # list[str], one per chunk
             "embeddings": chunk_embeddings,        # np.ndarray [n_chunks, d]
         },
         "tables": {
             "texts": table_to_text,                # list[str], one per table serialization
             "embeddings": table_embeddings,        # np.ndarray [n_tables, d]
-            "records": all_records_table_to_text,  # optional metadata returned by process_tables
+            "original_texts": all_records_table_to_text,  # table in json format, with columns and values. Perfect for retrieving
         },
         "expanded_text": {
             "text": truncated_text,
@@ -212,7 +215,7 @@ def pdf_to_embeddings(
     }
         
     with open(output_file, "wb") as f:
-            pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
+        pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
         
     embedding_dim = chunk_embeddings.shape[1] if chunk_embeddings.size else "n/a"
     print(f"✓ Saved embeddings to: {output_file}")
@@ -243,4 +246,5 @@ if __name__ == "__main__":
         pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
         # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
         # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
-        main(pdf_path)
+        output_file = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/'
+        main(pdf_path, output_file)

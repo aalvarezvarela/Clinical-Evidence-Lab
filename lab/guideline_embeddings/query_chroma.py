@@ -13,14 +13,14 @@ dotenv.load_dotenv()
 # ------------------------------------------------------------------------------
 REPO_PATH = os.getenv("REPO_PATH", "/home/panchojasen/Projects/Watson-Holmes-Lab")
 
-CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/chroma_db"
+CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
 MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
 
 QUERY = """
 Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
 """
 
-SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
+SECTION = "tables"        # options: "chunks", "tables", "expanded", "all"
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 5
 # ------------------------------------------------------------------------------
@@ -112,12 +112,20 @@ def pretty_print(results: list[dict], query: str) -> None:
         snippet = (r["document"] or "")[:300].replace("\n", " ")
         if len(r["document"] or "") > 300:
             snippet += "..."
-        if sim is not None:
-            print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | similarity={sim:.4f}")
-        else:
+        # NEW: Print original_table_text for tables
+        if section == "tables":
+            original_table_text = meta.get("original_table_text", None)
             print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | distance={distance}")
-        print(f"    {snippet}")
+            print(f"    Table Text: {snippet}")
+            print(f"    Original Table: {original_table_text}")
+        else:
+            if sim is not None:
+                print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | similarity={sim:.4f}")
+            else:
+                print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | distance={distance}")
+            print(f"    {snippet}")
         print("-" * 80)
+
 
 
 def main(query: str = QUERY, section: str = SECTION, top_k: int = TOP_K, pdf_name_filter: Optional[str] = PDF_NAME_FILTER):

@@ -98,6 +98,7 @@ def evaluate_claim_with_guidelines(
     max_evidence_passages: int = 10,
     model: str = "gpt-5",
     temperature: float = 1,
+    service_tier = "default",
     print_evaluation: bool = False
 ) -> Dict[str, Any]:
     """
@@ -155,7 +156,7 @@ def evaluate_claim_with_guidelines(
     evidence_text = format_evidence_passages(ranked_passages, max_evidence_passages)
     
     if print_evaluation:
-        print(f"🔹 Evaluating claim with {len(ranked_passages)} evidence passages...")
+        print(f"🔹 Evaluating claim with {max_evidence_passages} evidence passages...")
         print(f"🔹 Using model: {model}")
     
     # Prepare the prompt
@@ -168,8 +169,7 @@ def evaluate_claim_with_guidelines(
     )
     
     # Configure service tier for different models
-    service_tier = "flex" if model.lower().startswith("gpt-5") else "default"
-    service_tier = "default"
+    # service_tier = "flex" if model.lower().startswith("gpt-5") else "default"
 
     try:       
         # Call the OpenAI API
@@ -204,6 +204,8 @@ def evaluate_claim_with_guidelines(
                 id_ for id_ in evaluation_result["passage_ids_to_highlight"] 
                 if id_ in valid_ids
             ]
+            # incorportate ranked_passages into evaluation_result
+            evaluation_result["ranked_passages"] = ranked_passages
             
             return evaluation_result
             
@@ -280,12 +282,7 @@ if __name__ == "__main__":
     # Print formatted results
     print_evaluation_summary(result, test_claim.strip())
     
-    # Also print the raw JSON for API integration
-    print("📄 JSON OUTPUT (for API integration):")
-    json_output = {
-        "assessment_type": result["assessment_type"],
-        "evidence_support": result["evidence_support"],
-        "reason": result["reason"],
-        "passage_ids_to_highlight": result["passage_ids_to_highlight"]
-    }
-    print(json.dumps(json_output, indent=2, ensure_ascii=False))
+    for nhighlight_id in result['passage_ids_to_highlight']:
+        print(f"Highlighted passage ID: {nhighlight_id}")
+        print(f"Passage text: {result['ranked_passages'][nhighlight_id]['text']}")
+        print("-----")
