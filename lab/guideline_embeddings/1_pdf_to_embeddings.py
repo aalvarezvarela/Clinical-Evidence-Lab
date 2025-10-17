@@ -15,9 +15,14 @@ from typing import Any, Dict, List, Optional
 import dotenv
 import numpy as np
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+from docling_core.types.doc.document import DoclingDocument
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer
-from utils_pdf import PreprocessingHybridChunker, pdf_to_markdown
+from utils_pdf import (
+    PreprocessingHybridChunker,
+    pdf_to_markdown,
+    pdf_to_markdown_per_page,
+)
 from utils_preprocessing import (
     expand_abbreviations_excluding_parens,
     extract_abbreviations,
@@ -27,7 +32,66 @@ from utils_preprocessing import (
 dotenv.load_dotenv()
 REPO_PATH = os.getenv('REPO_PATH')
 
-sys.path.append(REPO_PATH)
+if REPO_PATH:
+    sys.path.append(REPO_PATH)
+
+def create_page_filtered_document(doc: DoclingDocument, page_number: int) -> DoclingDocument:
+    """
+    Create a filtered document containing only items from the specified page.
+    
+    Args:
+        doc: Original DoclingDocument
+        page_number: Page number to filter (0-based)
+        
+    Returns:
+        DoclingDocument: Filtered document with items only from the specified page
+    """
+    # Create a new document with the same structure but filtered content
+    filtered_doc = DoclingDocument(
+        name=f"{doc.name}_page_{page_number}",
+        origin=doc.origin,
+        pages={page_number: doc.pages[page_number]} if page_number in doc.pages else {}
+    )
+    
+    # Filter items by page number
+    for item_list_name in ['texts', 'pictures', 'tables', 'key_value_items', 'form_items']:
+        item_list = getattr(doc, item_list_name)
+        filtered_items = []
+        
+        for item in item_list:
+            # Check if any provenance reference is from the target page
+            if hasattr(item, 'prov') and item.prov:
+                item_pages = [prov.page_no for prov in item.prov if hasattr(prov, 'page_no')]
+                if page_number in item_pages:
+                    filtered_items.append(item)
+        
+        setattr(filtered_doc, item_list_name, filtered_items)
+    
+    # Filter groups by checking their child items
+    filtered_groups = []
+    for group in doc.groups:
+        # For each group, check if it contains items from the target page
+        if hasattr(group, 'content') and group.content:
+            group_has_page_items = False
+            for ref_item in group.content:
+                # Try to resolve the reference and check its page
+                try:
+                    resolved = ref_item.resolve(doc)
+                    if hasattr(resolved, 'prov') and resolved.prov:
+                        item_pages = [prov.page_no for prov in resolved.prov if hasattr(prov, 'page_no')]
+                        if page_number in item_pages:
+                            group_has_page_items = True
+                            break
+                except:
+                    # If resolution fails, skip this group
+                    continue
+            
+            if group_has_page_items:
+                filtered_groups.append(group)
+    
+    filtered_doc.groups = filtered_groups
+    
+    return filtered_doc
 
 def load_embedder(model_id: str) -> SentenceTransformer:
     """
@@ -100,28 +164,21 @@ def pdf_to_embeddings(
     output_file = output_folder / f"{pdf_path.stem}.pkl"
 
     print(f"Processing PDF: {pdf_path}")
-    
-    # 1) Convert PDF to markdown
-    doc, md_text = pdf_to_markdown(pdf_path)
+
+    docs, text_per_page = pdf_to_markdown_per_page(pdf_path)
     print("✓ PDF converted to markdown")
     
+    total_md_text = "\n\n".join(text_per_page[i] for i in range(len(text_per_page)))
     # 2) Extract abbreviations
-    abbr_map = extract_abbreviations(md_text)
+    abbr_map = extract_abbreviations(total_md_text)
     print(f"✓ Found {len(abbr_map)} abbreviations")
     
     # 3) Expand abbreviations
-    expanded_text = expand_abbreviations_excluding_parens(md_text, abbr_map)
+    expanded_text = expand_abbreviations_excluding_parens(total_md_text, abbr_map)
     print("✓ Abbreviations expanded")
     
-    # 4) Process tables
-    table_to_text, all_records_table_to_text, clean_text = process_tables(
-        text=md_text,
-        keep_captions=keep_table_captions,
-        insert_placeholder=insert_table_placeholder
-    )
-    print(f"✓ Processed {len(table_to_text)} tables")
-    
-    # 5) Set up tokenizer and chunker
+
+    # 5) Set up tokenizer and chunker (cached for reuse)
     hf_tok = HuggingFaceTokenizer(
         tokenizer=AutoTokenizer.from_pretrained(embed_model_id),
         max_tokens=max_tokens,
@@ -133,19 +190,51 @@ def pdf_to_embeddings(
         abbr_map=abbr_map
     )
     
-    # 6) Chunk the document
-    chunks_iter = chunker.chunk(dl_doc=doc)
-    chunks = list(chunks_iter)
-    
+    # 6) Chunk each page individually and track page numbers
     chunks_to_embed = []
     original_texts = []
-    for ch in chunks:
-        ctx_text = chunker.contextualize(chunk=ch)  # enriched with headings/captions
-        chunks_to_embed.append(ctx_text)
-        original_texts.append(ch.text)  # keep track of original text
-
-    print(f"✓ Created {len(chunks_to_embed)} chunks")
+    chunk_page_numbers = []
     
+    print(f"Processing {len(text_per_page)} pages for chunking...")
+    
+    for page_num in docs:
+        print(f"  Chunking page {page_num + 1}...")
+        
+        # Create a page-filtered document
+        page_doc = docs[page_num]
+        
+        # Chunk this page's document
+      
+        page_chunks_iter = chunker.chunk(dl_doc=page_doc)
+        page_chunks = list(page_chunks_iter)
+        
+        # Process chunks from this page
+        for chunk in page_chunks:
+            ctx_text = chunker.contextualize(chunk=chunk)  # enriched with headings/captions
+            chunks_to_embed.append(ctx_text)
+            original_texts.append(chunk.text)  # keep track of original text
+            chunk_page_numbers.append(page_num)  # track which page this chunk came from
+                
+    table_to_text = []
+    all_records_table_to_text = []
+    table_page_num = []
+    
+    for page_md_text in text_per_page.values():
+        table_to_text_page, all_records_table_to_text_page, clean_text = process_tables(
+            text=page_md_text,
+            keep_captions=keep_table_captions,
+            insert_placeholder=insert_table_placeholder
+        )
+        if table_to_text_page:
+            print(f"✓ Processed {len(table_to_text_page)} tables in page {page_num + 1}")
+        
+        table_to_text.extend(table_to_text_page)
+        all_records_table_to_text.extend(all_records_table_to_text_page)
+        table_page_num.extend([page_num]*len(table_to_text_page))
+
+    print(f"✓ Created {len(chunks_to_embed)} chunks from {len(text_per_page)} pages")
+    assert len(chunks_to_embed) == len(original_texts) == len(chunk_page_numbers)
+    assert len(table_to_text) == len(table_page_num) == len(all_records_table_to_text)
     # 7) Load embedding model
     print(f"Loading embedding model: {embed_model_id}")
     embedder = load_embedder(embed_model_id)
@@ -205,11 +294,13 @@ def pdf_to_embeddings(
             "original_texts": original_texts,  # list[str], original chunk texts
             "texts": chunks_to_embed,               # list[str], one per chunk
             "embeddings": chunk_embeddings,        # np.ndarray [n_chunks, d]
+            "page_numbers": chunk_page_numbers,           # list[int], page number for each chunk (0-based)
         },
         "tables": {
             "texts": table_to_text_exp,                # list[str], one per table serialization. Expanded to LLMs
             "embeddings": table_embeddings,        # np.ndarray [n_tables, d]
-            "original_texts": all_records_table_to_text,  # table in json format, with columns and values. Perfect for retrieving. Not Expanded
+            "original_texts": all_records_table_to_text,
+            "page_numbers": table_page_num,                # list[int], page number for each table (0-based)
         },
         "expanded_text": {
             "text": truncated_text,
@@ -227,8 +318,11 @@ def pdf_to_embeddings(
     return payload
 
 
-def main(pdf_path: str, output_folder: str = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/'):
+def main(pdf_path: str, output_folder: Optional[str] = None):
     """Example usage of the pdf_to_embeddings function."""
+    if output_folder is None:
+        output_folder = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/' if REPO_PATH else './output/'
+    
     result = pdf_to_embeddings(
         pdf_path=pdf_path,
         output_folder=output_folder,
@@ -246,8 +340,12 @@ if __name__ == "__main__":
         print("Usage: python pdf_to_embeddings.py <pdf_path> <output_folder>")
         main(sys.argv[1], sys.argv[2])
     else:
-        pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
-        # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
-        # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
-        output_file = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/'
-        main(pdf_path, output_file)
+        if REPO_PATH:
+            pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
+            # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
+            # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
+            output_file = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/'
+            main(pdf_path, output_file)
+        else:
+            print("Error: REPO_PATH environment variable not set. Please set it or provide command line arguments.")
+            print("Usage: python pdf_to_embeddings.py <pdf_path> <output_folder>")

@@ -102,22 +102,54 @@ def normalize_pdf_text(text: str, remove_images_tag:bool = True) -> str:
 
 
 
-def pdf_to_markdown(pdf_path, page_range=None):
+def pdf_to_markdown(pdf_path, page_range=None, normalize=False):
     converter = DocumentConverter()
+       
     if page_range is None:
         result = converter.convert(pdf_path)
     else:
         result = converter.convert(pdf_path, page_range=page_range)
     doc = result.document
     md_text = doc.export_to_markdown()
-
-    md_text = normalize_pdf_text(md_text)
+    if normalize:
+        md_text = normalize_pdf_text(md_text)
     del converter, result
     gc.collect()
     gc.collect()
     torch.cuda.empty_cache()
     
     return doc, md_text
+
+import fitz  # PyMuPDF
+
+def get_num_pages(pdf_path: str) -> int:
+    doc = fitz.open(pdf_path)
+    return doc.page_count
+
+def pdf_to_markdown_per_page(pdf_path, normalize=False):
+    text_per_page = {}
+    docs = {}
+    converter = DocumentConverter()
+
+    n_total_pages = get_num_pages(pdf_path)
+    for npage in range(n_total_pages):
+        result = converter.convert(pdf_path, page_range=(npage+1, npage+1))
+        page_doc = result.document
+        md_text = page_doc.export_to_markdown()
+        if normalize:
+            md_text = normalize_pdf_text(md_text)
+        text_per_page[npage] = md_text
+        docs[npage] = page_doc
+        del result
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    del converter
+    gc.collect()
+    torch.cuda.empty_cache()
+    
+    return docs, text_per_page
+
 
 
 class PreprocessingHybridChunker(HybridChunker):
