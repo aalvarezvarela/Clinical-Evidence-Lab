@@ -74,9 +74,12 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
     # --- Chunks ---
     chunk_texts = payload["chunks"]["texts"]
     chunk_embs = payload["chunks"]["embeddings"]
+    chunk_page_numbers = payload["chunks"].get("page_numbers", [None] * len(chunk_texts))
     if len(chunk_texts) > 0 and not already_chunks:
         ids = [_mk_id(pdf_name, "chunks", i) for i in range(len(chunk_texts))]
-        metas = [{"pdf_name": pdf_name, "section": "chunks", "position": i, "model_id": model_id, 'original_text': payload["chunks"]["original_texts"][i]}
+        metas = [{"pdf_name": pdf_name, "section": "chunks", "position": i, "model_id": model_id, 
+                  'original_text': payload["chunks"]["original_texts"][i], 
+                  'page_number': chunk_page_numbers[i] if i < len(chunk_page_numbers) else None}
                  for i in range(len(chunk_texts))]
         col_chunks.add(
             ids=ids,
@@ -89,6 +92,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
     table_texts = payload["tables"]["texts"]
     table_embs = payload["tables"]["embeddings"]
     table_records = payload["tables"]["original_texts"]
+    table_page_numbers = payload["tables"].get("page_numbers", [None] * len(table_texts))
     original_table_values = serialize_tables_values_only(table_records)
     if len(table_texts) > 0 and not already_tables:
         ids = [_mk_id(pdf_name, "tables", i) for i in range(len(table_texts))]
@@ -100,7 +104,8 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
                 "section": "tables",
                 "position": i,
                 "model_id": model_id,
-                "original_table_text": original_table_values[i],  
+                "original_table_text": original_table_values[i],
+                "page_number": table_page_numbers[i] if i < len(table_page_numbers) else None,
             }
             for i in range(len(table_texts))
         ]
@@ -127,7 +132,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
     return {"skipped": False, "pdf_name": pdf_name}
 
 
-def build_chroma_from_pickles(pkl_folder: str, chroma_dir: str):
+def build_chroma_from_pickles(pkl_folder: Union[str, Path], chroma_dir: str):
     """
     Iterate over .pkl files, load payloads, and ingest them into Chroma.
     """

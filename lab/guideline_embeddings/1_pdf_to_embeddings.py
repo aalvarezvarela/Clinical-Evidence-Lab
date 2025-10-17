@@ -219,18 +219,19 @@ def pdf_to_embeddings(
     all_records_table_to_text = []
     table_page_num = []
     
-    for page_md_text in text_per_page.values():
+    for page_number in text_per_page:
+        page_md_text = text_per_page[page_number]
         table_to_text_page, all_records_table_to_text_page, clean_text = process_tables(
             text=page_md_text,
             keep_captions=keep_table_captions,
             insert_placeholder=insert_table_placeholder
         )
         if table_to_text_page:
-            print(f"✓ Processed {len(table_to_text_page)} tables in page {page_num + 1}")
+            print(f"✓ Processed {len(table_to_text_page)} rows in page {page_number + 1}")
         
         table_to_text.extend(table_to_text_page)
         all_records_table_to_text.extend(all_records_table_to_text_page)
-        table_page_num.extend([page_num]*len(table_to_text_page))
+        table_page_num.extend([page_number]*len(table_to_text_page))
 
     print(f"✓ Created {len(chunks_to_embed)} chunks from {len(text_per_page)} pages")
     assert len(chunks_to_embed) == len(original_texts) == len(chunk_page_numbers)

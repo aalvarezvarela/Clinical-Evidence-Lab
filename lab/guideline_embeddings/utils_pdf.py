@@ -4,9 +4,11 @@ import unicodedata
 from html import unescape
 from typing import Dict
 
-import torch  
+import fitz  # PyMuPDF
+import torch
 from docling.document_converter import DocumentConverter
 from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
+from tqdm import tqdm
 from utils_preprocessing import (
     expand_abbreviations_excluding_parens,
     normalize_text_for_abbreviations,
@@ -120,8 +122,6 @@ def pdf_to_markdown(pdf_path, page_range=None, normalize=False):
     
     return doc, md_text
 
-import fitz  # PyMuPDF
-
 def get_num_pages(pdf_path: str) -> int:
     doc = fitz.open(pdf_path)
     return doc.page_count
@@ -132,7 +132,7 @@ def pdf_to_markdown_per_page(pdf_path, normalize=False):
     converter = DocumentConverter()
 
     n_total_pages = get_num_pages(pdf_path)
-    for npage in range(n_total_pages):
+    for npage in tqdm(range(n_total_pages), desc="Processing PDF pages", unit="page"):
         result = converter.convert(pdf_path, page_range=(npage+1, npage+1))
         page_doc = result.document
         md_text = page_doc.export_to_markdown()
