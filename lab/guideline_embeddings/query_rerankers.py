@@ -396,6 +396,7 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         pdf_name = meta.get("pdf_name", "unknown")
         section = meta.get("section", "unknown")
         position = meta.get("position", "na")
+        page_number = meta.get("page_number", None)
         distance = r.get("distance", None)
         sim = r.get("similarity", None)
         reranker_score = r.get("reranker_score", None)
@@ -405,6 +406,8 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         if len(r["document"] or "") > 600:
             snippet += "..."
         info_parts = [f"pdf_name={pdf_name}", f"section={section}", f"position={position}"]
+        if page_number is not None:
+            info_parts.append(f"page={page_number + 1}")  # Convert from 0-based to 1-based for display
         if reranker_score is not None:
             model_suffix = f"({reranker_model})" if reranker_model else ""
             info_parts.append(f"reranker_score={reranker_score:.4f}{model_suffix}")
@@ -433,7 +436,7 @@ def to_pos_text_category(
 ) -> Dict[int, Dict[str, str]]:
     """
     Convert the retrieval output into:
-      { pos: {"text": <document text>, "category": "table"|"chunk"} }
+      { pos: {"text": <document text>, "category": "table"|"chunk", "page_number": page_num} }
 
     Args:
         data: Either the Python list of hits (list[dict]) you already have,
@@ -458,17 +461,24 @@ def to_pos_text_category(
         text = item.get("document", "")
         section = item.get("section") or item.get("metadata", {}).get("section", "")
         category = "table" if section == "tables" else "main text chunk"
+        metadata = item.get("metadata", {})
+        page_number = metadata.get("page_number", None)
 
-        pos_key = int(item.get("metadata", {}).get("position")) if key_mode == "pdf_position" else idx
+        pos_key = int(metadata.get("position")) if key_mode == "pdf_position" else idx
 
-        # Add original table text if table
-        entry = {"text": text, "category": category, "original_text": None}
+        # Add original table text if table and page number
+        entry = {
+            "text": text, 
+            "category": category, 
+            "original_text": None,
+            "page_number": page_number + 1 if page_number is not None else None  # Convert to 1-based for display
+        }
         
         if category == "main text chunk":
-            entry["original_text"] = item["metadata"].get("original_text", None)
+            entry["original_text"] = metadata.get("original_text", None)
         
         if section == "tables":
-            entry["original_table_text"] = item["metadata"].get("original_table_text")
+            entry["original_table_text"] = metadata.get("original_table_text")
         else:
             entry["original_table_text"] = None
         out[pos_key] = entry
@@ -478,7 +488,7 @@ def to_pos_text_category(
 def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K, 
          pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
          split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
-         reranker_model: str = RERANKER_MODEL):
+         reranker_model: str = RERANKER_MODEL, print_results: bool = True):
     
     print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
     print(f"🔹 Model: {MODEL_ID}")
@@ -521,7 +531,8 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     # Take top_k from reranked results
     final_results = reranked_results[:top_k]
     
-    pretty_print(final_results, query, show_reranker_score=True)
+    if print_results:
+        pretty_print(final_results, query, show_reranker_score=True)
     
     formatted_output = to_pos_text_category(final_results, key_mode="rank")
     
