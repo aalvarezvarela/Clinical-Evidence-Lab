@@ -1,15 +1,3 @@
-#!/usr/bin/env python3
-"""
-Highlight all occurrences of a given text in a PDF.
-
-Set the variables in the script:
-- input_pdf_path: path to the input PDF file
-- output_pdf_path: path to save the highlighted PDF
-- texts_to_highlight: list of strings to highlight
-- case_sensitive: whether to match case sensitively
-- whole_words: whether to match whole words only
-"""
-
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -256,7 +244,7 @@ def find_best_fuzzy_match(
 def highlight_text_in_pdf(
     input_pdf_path: str,
     output_pdf_path: str,
-    texts_to_highlight: List[str],
+    texts_to_highlight: List[dict],
     case_sensitive: bool = False,
     whole_words: bool = False,
     fuzzy_fallback: bool = True,
@@ -284,21 +272,25 @@ def highlight_text_in_pdf(
     
     # PHASE 1: Normal matching across all pages
     print("Phase 1: Normal pattern matching across all pages...")
-    for page in doc:
-        page_text = page.get_text(flags=flags)
+    for passage in texts_to_highlight:
+        raw_text = passage['text']
+        page_number = passage.get('page_number', None)
+
+        if not raw_text or raw_text in texts_found or len(raw_text.strip()) < 3:
+            continue
         
-        for raw_text in texts_to_highlight:
-            if not raw_text or raw_text in texts_found:
+        # Try flexible matching (fuzzy_level=2 by default)
+        pattern = create_flexible_pattern(raw_text, fuzzy_level=2)
+        
+        if whole_words:
+            pattern = rf"\b{pattern}\b"
+        
+        # Find all matches using regex
+        regex_flags = re.IGNORECASE if not case_sensitive else 0
+        for i, page in enumerate(doc):
+            if page_number is not None and i != (page_number):
                 continue
-            
-            # Try flexible matching (fuzzy_level=2 by default)
-            pattern = create_flexible_pattern(raw_text, fuzzy_level=2)
-            
-            if whole_words:
-                pattern = rf"\b{pattern}\b"
-            
-            # Find all matches using regex
-            regex_flags = re.IGNORECASE if not case_sensitive else 0
+            page_text = page.get_text(flags=flags)
             matches = list(re.finditer(pattern, page_text, regex_flags))
             
             # For each regex match, search for the actual matched text in the PDF
@@ -315,31 +307,42 @@ def highlight_text_in_pdf(
                     texts_found.add(raw_text)
 
     # PHASE 2: Fuzzy matching for unmatched texts
-    unmatched_texts = [text for text in texts_to_highlight if text and text not in texts_found]
+    unmatched_passages = []
+    for passage in texts_to_highlight:
+        if passage['text'] and passage['text'] not in texts_found and len(passage['text'].strip()) >= 3:
+            unmatched_passages.append(passage)
     
-    if unmatched_texts and fuzzy_fallback:
-        print(f"Phase 2: Fuzzy matching for {len(unmatched_texts)} unmatched texts...")
+    
+    if unmatched_passages and fuzzy_fallback:
+        print(f"Phase 2: Fuzzy matching for {len(unmatched_passages)} unmatched texts...")
         # Convert fuzzy_threshold from 0.0-1.0 to 0-100 scale
         threshold_percent = fuzzy_threshold * 100
         
-        for raw_text in unmatched_texts:
+        for passage in unmatched_passages:
+            raw_text = passage['text']
+            page_number = passage.get('page_number')
             found_fuzzy_match = False
-            import time
 
             # Pre-filter for long queries: check if enough words are present
             words = raw_text.split()
-            if len(words) >= 5:
+            if len(words) >= 2:
                 # Need 80% of words to be present in the page
                 min_words_required = int(len(words) * 0.8)
             else:
                 min_words_required = 0  # Skip pre-filtering for short queries
             
             # Search page by page for fuzzy matches
-            for page in doc:
+            pages_to_search = [doc[page_number]] if page_number is not None else doc
+            
+            for page in pages_to_search:
+                
+                if page_number is not None and page.number != page_number:
+                    continue
+                
                 page_text = page.get_text(flags=flags)
                 
                 # Pre-filter: check word presence for long queries
-                if min_words_required > 0:
+                if min_words_required > 0 and page_number is None:
                     page_text_lower = page_text.lower() if not case_sensitive else page_text
                     raw_text_lower = raw_text.lower() if not case_sensitive else raw_text
                     words_lower = raw_text_lower.split()
@@ -353,8 +356,8 @@ def highlight_text_in_pdf(
                         print(f"  Skipping page {int(page.number) + 1} for '{raw_text[:50]}...' - only {words_found}/{len(words)} words found (need {min_words_required})")
                         continue
 
-                print(f"  Searching page {int(page.number) + 1} for fuzzy match of '{raw_text[:50]}...'")
-                start = time.time()
+                page_restriction = f" (restricted to page {page_number})" if page_number is not None else ""
+                print(f"  Searching page {int(page.number) + 1} for fuzzy match of '{raw_text[:50]}...'{page_restriction}")
                 if page.number ==42:
                     pass
                 # Use density-optimized fuzzy matching (automatically finds best text fragment)
@@ -365,7 +368,6 @@ def highlight_text_in_pdf(
                     case_insensitive=not case_sensitive,
                     use_density_optimization=False,
                 )
-                print(f"Search took {time.time() - start:.2f} seconds")
                 
                 if fuzzy_hit:
                     # Try to highlight the fuzzy matched text
@@ -401,13 +403,20 @@ def highlight_text_in_pdf(
             
             if found_fuzzy_match:
                 texts_found.add(raw_text)
+                continue  # Move to next passage
 
     # Final unmatched texts
-    final_unmatched = [text for text in texts_to_highlight if text and text not in texts_found]
+    final_unmatched = []
+    for passage in texts_to_highlight:
+        if passage['text'] and passage['text'] not in texts_found:
+            page_info = f" (page {passage['page_number']})" if passage.get('page_number') else ""
+            final_unmatched.append(f"'{passage['text'][:100]}...'{page_info}")
+
+    
     if final_unmatched:
         print(f"Warning: {len(final_unmatched)} text(s) could not be highlighted:")
         for text in final_unmatched[:5]:  # Show first 5
-            print(f"  - '{text[:100]}...'")
+            print(f"  - {text}")
         if len(final_unmatched) > 5:
             print(f"  ... and {len(final_unmatched) - 5} more")
 
@@ -446,40 +455,47 @@ with formal exper"""
     print("🧪 Testing Guideline Evidence Checker...")
     
     # Evaluate the claim
-    # result = evaluate_claim_with_guidelines(
-    #     user_input=test_claim.strip(),
-    #     max_evidence_passages=8,
-    #     print_evaluation=True,
-    #     service_tier='flex'
-    # )
+    result = evaluate_claim_with_guidelines(
+        user_input=test_claim.strip(),
+        max_evidence_passages=8,
+        print_evaluation=True,
+        service_tier='flex'
+    )
     
-    # texts_to_highlight = []
-    # for nhighlight_id in result['passage_ids_to_highlight'] +[0]:
-    #     print(f"Highlighted passage ID: {nhighlight_id}")
-    #     # print(f"Passage text: {result['ranked_passages'][nhighlight_id]}")
-    #     print("-----")
-    #     passage = result['ranked_passages'][nhighlight_id]
-    #     if passage['category'] == 'table':
-    #         text_passage = passage['original_table_text'].split('||')
-    #         texts_to_highlight.extend(text_passage)
-        
-    #     if passage['category'] == 'main text chunk':
-    #         texts_to_highlight.append(passage['original_text'])
-        
-    #     else:
-    #         texts_to_highlight.append(passage['text'])
+    texts_to_highlight = []
+    for nhighlight_id in result['passage_ids_to_highlight'] +[0]:
+        individual_passage = {'text': '', 'category': '', 'page_number': None}
+        print(f"Highlighted passage ID: {nhighlight_id}")
+        # print(f"Passage text: {result['ranked_passages'][nhighlight_id]}")
+        print("-----")
+        passage = result['ranked_passages'][nhighlight_id]
+        individual_passage['category'] = passage['category']
+        individual_passage['page_number'] = passage['page_number']
+        if passage['category'] == 'table':
+            text_passage = passage['original_table_text'].split('||')
+            for i, cell in enumerate(text_passage):
+                table_passage = individual_passage.copy()
+                table_passage['text'] = cell.strip()
+                table_passage['category'] = passage['category']
+                table_passage['page_number'] = passage['page_number']
+                texts_to_highlight.append(table_passage)
+
+
+        if passage['category'] == 'main text chunk':
+            individual_passage['text'] = passage['original_text']
+            texts_to_highlight.append(individual_passage)
     
-    texts_to_highlight = ['cutaneous leishmaniasis (CL)',
- 'Liposomal amphotericin B',
- 'AmBisome',
- 'Astellas',
- 'IV',
- '3 mg/kg/day on days 1 - 5 and 10 or on days 1 - 7 (total 18 - 21 mg/kg)',
- 'Yes, but not for cutaneous leishmaniasis (CL); off- label use',
- 'No standard dosage regimens have been established; other regimens have been described in case reports/ series from various settings.',
- 'Table 3. Approach to Syndromic Treatment of Leishmaniasis in North America a,b – Syndrome: cutaneous leishmaniasis (CL); Treatment Classification: Empty; Drug/Treatment: Liposomal amphotericin B; Proprietary Name: AmBisome; Source: Astellas; Route of Administration: IV; Regimen: 3 mg/kg/day on days 1 - 5 and 10 or on days 1 - 7 (total 18 - 21 mg/kg); Food and Drug Administration (FDA) Approval and Availability: Yes, but not for cutaneous leishmaniasis (CL); off- label use; Comments: No standard dosage regimens have been established; other regimens have been described in case reports/ series from various settings.',
- 'antimoniate. CL, Proprietary Name = Glucantime. CL, Source = Sanofi. CL, Route of Administration = IV, IM (IV preferred\nin North America a ). CL, Regimen = As per Pentostam. CL, FDA Approval and Availability = No; in US, would require investigator- sponsored IND\nprotocol.. CL, Comments = Supplied as 81 mg Sb V /mL. Dilute dose in D5W ( ∼ 50 -\n100 mL) for IV, ∼ 10 - 30- minute infusion.. , Treatment Classification = . , Drug/Treatment = . ,\nProprietary Name = . , Source = via Special Access Program in Canada. , Route of Administration = . , Regimen = . , FDA Approval and Availability = In\nCanada, via Special Access Program. , Comments = . CL, Treatment Classification = . CL, Drug/Treatment = Liposomal amphotericin B. CL,\nProprietary Name = AmBisome. CL, Source = Astellas. CL, Route of Administration = IV. CL, Regimen = 3 mg/kg/day\non days 1 - 5 and 10 or on days 1 - 7 (total 18 - 21 mg/kg). CL, FDA Approval\nand Availability = Yes, but not for CL; off- label use. CL, Comments = No standard dosage regimens have been established; other regimens have been described in\ncase reports/ series from various settings.. CL, Treatment Classification = . CL, Drug/Treatment = Pentamidine isethionate. CL, Proprietary Name =',
- 'Liposomal amphotericin B (AmBisome) was approved by the FDA in 1997 for treatment of VL, on the basis of review of Mediterranean L. infantum dose-ranging, open-label treatment studies and case series, comprising 65% of pediatric cases [283, 284]. The FDA analysis found that the response rates among persons who received a total dose of >21 mg/kg or of 18 mg/kg were 100% and 97%, respectively. Data from a large case series of L. donovani -infected persons treated in a very rudimentary Sudanese /uniFB01 eld setting were also provided [285]. The regimen of L-AmB that the FDA approved for treatment of VL in immunocompetent persons (3 mg/kg/day on days 1 -5, 14, and 21; total dose of 21 mg/kg) does not appear to have been used in any of the studies that were reviewed, but it has been shown to be effective in subsequent studies [276, 277]. A number of different dosage regimens have been studied, including regimens with shorter durations of therapy (eg, even just a single infusion) and various total L-AmB doses; the FDA-approved regimen is recommended for persons treated in North America (Table 3).']
+#     texts_to_highlight = ['cutaneous leishmaniasis (CL)',
+#  'Liposomal amphotericin B',
+#  'AmBisome',
+#  'Astellas',
+#  'IV',
+#  '3 mg/kg/day on days 1 - 5 and 10 or on days 1 - 7 (total 18 - 21 mg/kg)',
+#  'Yes, but not for cutaneous leishmaniasis (CL); off- label use',
+#  'No standard dosage regimens have been established; other regimens have been described in case reports/ series from various settings.',
+#  'Table 3. Approach to Syndromic Treatment of Leishmaniasis in North America a,b – Syndrome: cutaneous leishmaniasis (CL); Treatment Classification: Empty; Drug/Treatment: Liposomal amphotericin B; Proprietary Name: AmBisome; Source: Astellas; Route of Administration: IV; Regimen: 3 mg/kg/day on days 1 - 5 and 10 or on days 1 - 7 (total 18 - 21 mg/kg); Food and Drug Administration (FDA) Approval and Availability: Yes, but not for cutaneous leishmaniasis (CL); off- label use; Comments: No standard dosage regimens have been established; other regimens have been described in case reports/ series from various settings.',
+#  'antimoniate. CL, Proprietary Name = Glucantime. CL, Source = Sanofi. CL, Route of Administration = IV, IM (IV preferred\nin North America a ). CL, Regimen = As per Pentostam. CL, FDA Approval and Availability = No; in US, would require investigator- sponsored IND\nprotocol.. CL, Comments = Supplied as 81 mg Sb V /mL. Dilute dose in D5W ( ∼ 50 -\n100 mL) for IV, ∼ 10 - 30- minute infusion.. , Treatment Classification = . , Drug/Treatment = . ,\nProprietary Name = . , Source = via Special Access Program in Canada. , Route of Administration = . , Regimen = . , FDA Approval and Availability = In\nCanada, via Special Access Program. , Comments = . CL, Treatment Classification = . CL, Drug/Treatment = Liposomal amphotericin B. CL,\nProprietary Name = AmBisome. CL, Source = Astellas. CL, Route of Administration = IV. CL, Regimen = 3 mg/kg/day\non days 1 - 5 and 10 or on days 1 - 7 (total 18 - 21 mg/kg). CL, FDA Approval\nand Availability = Yes, but not for CL; off- label use. CL, Comments = No standard dosage regimens have been established; other regimens have been described in\ncase reports/ series from various settings.. CL, Treatment Classification = . CL, Drug/Treatment = Pentamidine isethionate. CL, Proprietary Name =',
+#  'Liposomal amphotericin B (AmBisome) was approved by the FDA in 1997 for treatment of VL, on the basis of review of Mediterranean L. infantum dose-ranging, open-label treatment studies and case series, comprising 65% of pediatric cases [283, 284]. The FDA analysis found that the response rates among persons who received a total dose of >21 mg/kg or of 18 mg/kg were 100% and 97%, respectively. Data from a large case series of L. donovani -infected persons treated in a very rudimentary Sudanese /uniFB01 eld setting were also provided [285]. The regimen of L-AmB that the FDA approved for treatment of VL in immunocompetent persons (3 mg/kg/day on days 1 -5, 14, and 21; total dose of 21 mg/kg) does not appear to have been used in any of the studies that were reviewed, but it has been shown to be effective in subsequent studies [276, 277]. A number of different dosage regimens have been studied, including regimens with shorter durations of therapy (eg, even just a single infusion) and various total L-AmB doses; the FDA-approved regimen is recommended for persons treated in North America (Table 3).']
     
     count = highlight_text_in_pdf(
         input_pdf_path=input_pdf_path,

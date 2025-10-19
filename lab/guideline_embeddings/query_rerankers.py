@@ -471,7 +471,7 @@ def to_pos_text_category(
             "text": text, 
             "category": category, 
             "original_text": None,
-            "page_number": page_number + 1 if page_number is not None else None  # Convert to 1-based for display
+            "page_number": page_number if page_number is not None else None  # Convert to 1-based for display
         }
         
         if category == "main text chunk":
