@@ -9,6 +9,23 @@ from rapidfuzz import fuzz, process
 from rapidfuzz.distance import Levenshtein
 
 
+def is_word_boundary_safe(text: str, full_text: str, start_pos: int) -> bool:
+    """
+    Check if a matched text respects word boundaries (not preceded or followed by alphabetical characters).
+    """
+    end_pos = start_pos + len(text)
+    
+    # Check if preceded by alphabetical character
+    if start_pos > 0 and full_text[start_pos - 1].isalpha():
+        return False
+    
+    # Check if followed by alphabetical character
+    if end_pos < len(full_text) and full_text[end_pos].isalpha():
+        return False
+    
+    return True
+
+
 def normalize_text_for_matching(text: str) -> str:
     """
     Normalize text similar to utils_pdf.py for better matching.
@@ -249,6 +266,7 @@ def highlight_text_in_pdf(
     whole_words: bool = False,
     fuzzy_fallback: bool = True,
     fuzzy_threshold: float = 0.8,
+    character_limit:int = 1
 ) -> int:
     """
     Highlights `texts_to_highlight` across the whole PDF with flexible matching and fuzzy fallback.
@@ -276,7 +294,7 @@ def highlight_text_in_pdf(
         raw_text = passage['text']
         page_number = passage.get('page_number', None)
 
-        if not raw_text or raw_text in texts_found or len(raw_text.strip()) < 3:
+        if not raw_text or raw_text in texts_found or len(raw_text.strip()) < character_limit:
             continue
         
         # Try flexible matching (fuzzy_level=2 by default)
@@ -296,6 +314,12 @@ def highlight_text_in_pdf(
             # For each regex match, search for the actual matched text in the PDF
             for match in matches:
                 matched_text = match.group()
+                
+                # For single words, check word boundaries
+                if len(raw_text.split()) == 1:
+                    if not is_word_boundary_safe(matched_text, page_text, match.start()):
+                        continue
+                
                 # Search for the exact matched text in the PDF
                 quads = page.search_for(matched_text, quads=True, flags=flags)
                 
@@ -309,7 +333,7 @@ def highlight_text_in_pdf(
     # PHASE 2: Fuzzy matching for unmatched texts
     unmatched_passages = []
     for passage in texts_to_highlight:
-        if passage['text'] and passage['text'] not in texts_found and len(passage['text'].strip()) >= 3:
+        if passage['text'] and passage['text'] not in texts_found and len(passage['text'].strip()) >= character_limit:
             unmatched_passages.append(passage)
     
     
@@ -370,6 +394,12 @@ def highlight_text_in_pdf(
                 )
                 
                 if fuzzy_hit:
+                    # For single words, check word boundaries in the fuzzy match
+                    if len(raw_text.split()) == 1:
+                        match_pos = page_text.find(fuzzy_hit.matched_text)
+                        if match_pos != -1 and not is_word_boundary_safe(fuzzy_hit.matched_text, page_text, match_pos):
+                            continue
+                    
                     # Try to highlight the fuzzy matched text
                     quads = page.search_for(fuzzy_hit.matched_text, quads=True, flags=flags)
                     
@@ -388,6 +418,13 @@ def highlight_text_in_pdf(
                         # Try searching for the first few words
                         for word_count in [min(3, len(words)), min(5, len(words)), len(words)]:
                             partial_text = " ".join(words[:word_count])
+                            
+                            # For single words, check word boundaries in partial match
+                            if len(raw_text.split()) == 1 and word_count == 1:
+                                match_pos = page_text.find(partial_text)
+                                if match_pos != -1 and not is_word_boundary_safe(partial_text, page_text, match_pos):
+                                    continue
+                            
                             quads = page.search_for(partial_text, quads=True, flags=flags)
                             if quads:
                                 annot = page.add_highlight_annot(quads)
