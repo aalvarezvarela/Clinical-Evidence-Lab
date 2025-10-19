@@ -266,7 +266,7 @@ def highlight_text_in_pdf(
     whole_words: bool = False,
     fuzzy_fallback: bool = True,
     fuzzy_threshold: float = 0.8,
-    character_limit:int = 1
+    character_limit:int = 3
 ) -> int:
     """
     Highlights `texts_to_highlight` across the whole PDF with flexible matching and fuzzy fallback.
