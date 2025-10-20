@@ -513,21 +513,16 @@ def extract_texts_from_evaluation_result(result: dict) -> List[dict]:
 
 if __name__ == "__main__":
     
-    test = """ecause the ASCO guideline a priori criteria to include
-evidence in this guideline were not met for local therapy
-and the original 2014 recommendations were developed
-with formal exper"""
+   
     # Set these variables to configure the highlighting
     input_pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"  # Change this to your input PDF path
     output_pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/IDSA/Leishmaniasis_highlighted.pdf"
-    texts_to_highlight = ["RESULTS", test]  # Add texts to highlight
     case_sensitive = True  # Set to True for case-sensitive matching
     whole_words = False  # Set to True to match whole words only
     fuzzy_fallback = True  # Enable fuzzy matching fallback
     fuzzy_threshold = 0.8  # Similarity threshold for fuzzy matching
     
-    # Uncomment to run simple test
-    # simple_highlight_test()
+ 
     
     # Advanced test with guideline evidence checker (uncomment to use)
     
