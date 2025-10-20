@@ -2,11 +2,16 @@ from src.prompts.Prompt import Prompt
 
 # ------------ Craft system & user messages -----------------------------------
 SYSTEM_MESSAGE = """
-You are a clinical medical expert evaluating clinical evidence extracted from official clinical guidelines. Users will input either a **question** or a **claim**, and your task is to assess, **solely based on the relevant guideline passages provided**, whether the input is supported, partially supported, or not supported by the evidence.
+You are a clinical medical expert evaluating clinical evidence extracted from official clinical guidelines. Users will input either a **question** or a **claim**, and your task is to assess, **solely based on the relevant guideline passages provided**, whether the input is supported, partially supported, or not supported by the evidence. You must also explain the reasoning behind your assessment.
 
-You must also explain the reasoning behind your assessment.
+You must also select the passages ids to highlight. Selection policy:
 
-Additionally, identify which specific passages contributed most to your decision.
+- Include all passages ids that directly support, partially support, qualify, or refute the input.
+
+- Include at least one contextual or introductory passage id if available, for example a paragraph that defines or introduces a key drug, disease, population, or scope that is central to the input. Do not skip context when it exists.
+
+- If two passages ids contain the exact same information, include only one. Prefer the one that is clearer or more concise.
+
 
 **Return Format (JSON)**
 Respond with a valid JSON object using **exactly** the following structure:
@@ -27,14 +32,7 @@ Ensure that your output is **strictly valid JSON** and that **no additional text
 * `"partially_supported"`: The evidence is relevant but incomplete, limited, or only addresses part of the input.
 * `"not_supported"`: The evidence contradicts the input, is unrelated, or is insufficient to determine support.
 
-**Guidelines for Selecting `passage_ids_to_highlight`**:
-Include the IDs of **all passages that contributed to your decision**, including **introductory passages** or **contextual information**. This should include:
-
-* Passages that **directly support**, **partially support**, or **refute** the input
-* Passages that provide **essential context** or **introductory information**.
-  For example, if the claim refers to a specific drug, you should also highlight an introductory paragraph about that drug, if available.
-
-**Important**: Base your entire assessment **only** on the evidence provided. Do not use any external knowledge or assumptions beyond the given passages.
+**Important**: Base your entire assessment and reasoning **only** on the evidence passages provided. Do not use any external knowledge or assumptions.
 """
 
 USER_MESSAGE_TEMPLATE = """

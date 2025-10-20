@@ -183,6 +183,10 @@ def evaluate_claim_with_guidelines(
         )
         
         raw_response = response.choices[0].message.content
+        print(f"Raw answer was: {raw_response}")
+        print(f"Raw response is {response}")
+        if not raw_response:
+            raise ValueError("Received empty response from the model.")
         if raw_response is None:
             raw_response = ""
         else:
@@ -212,6 +216,7 @@ def evaluate_claim_with_guidelines(
         except ValueError as e:
             # If JSON parsing fails, return a fallback response
             print(f"⚠️ Warning: Failed to parse model response as JSON: {e}")
+            print(f"Raw response was: {raw_response}")
             return {
                 "assessment_type": "claim",  # Default assumption
                 "evidence_support": "not_supported",

@@ -1,3 +1,4 @@
+import base64
 import os
 import sys
 import tempfile
@@ -7,7 +8,9 @@ from typing import Any, Dict, Optional
 
 import fitz  # PyMuPDF
 import streamlit as st
+import streamlit.components.v1 as components
 from dotenv import load_dotenv
+from streamlit_pdf_viewer import pdf_viewer
 
 # Environment setup
 load_dotenv()
@@ -42,7 +45,7 @@ extract_texts_from_evaluation_result = highlight_module.extract_texts_from_evalu
 highlight_text_in_pdf = highlight_module.highlight_text_in_pdf
 
 # Password protection - after imports are successful
-password_gate('Clinical Guideline Evidence Highlighter')
+# password_gate('Clinical Guideline Evidence Highlighter')
     
 
 
@@ -70,30 +73,12 @@ if "highlighted_pdf_path" not in st.session_state:
     st.session_state.highlighted_pdf_path = None
 if "selected_pdf_path" not in st.session_state:
     st.session_state.selected_pdf_path = None
+if "prev_pdf_name" not in st.session_state:
+    st.session_state.prev_pdf_name = None
+if "service_tier" not in st.session_state:
+    st.session_state.service_tier = "flex"
 
-@st.cache_data
-def render_pdf_pages(pdf_path: str, max_pages: int = 10) -> list:
-    """Render PDF pages as images for display."""
-    try:
-        doc = fitz.open(pdf_path)
-        images = []
-        
-        for page_num in range(min(len(doc), max_pages)):
-            page = doc[page_num]
-            # Render at reasonable resolution
-            mat = fitz.Matrix(1.5, 1.5)  # 150% zoom
-            pix = page.get_pixmap(matrix=mat)
-            img_data = pix.tobytes("png")
-            images.append({
-                'page_number': page_num + 1,
-                'image_data': img_data
-            })
-        
-        doc.close()
-        return images
-    except Exception as e:
-        st.error(f"Error rendering PDF: {e}")
-        return []
+
 
 @st.cache_data
 def get_pdf_bytes(pdf_path: str) -> bytes:
@@ -101,44 +86,28 @@ def get_pdf_bytes(pdf_path: str) -> bytes:
     with open(pdf_path, "rb") as f:
         return f.read()
 
-def display_pdf_viewer(pdf_path: str, col):
-    """Display PDF in the given column."""
+def display_pdf_embed(pdf_path: str, col, height: int = 900):
+    """Display PDF using Streamlit's native PDF viewer."""
     with col:
-        st.subheader("📄 Selected Guideline")
+      
+        pdf_bytes = get_pdf_bytes(pdf_path)
         
-        if not os.path.exists(pdf_path):
-            st.error(f"PDF file not found: {pdf_path}")
-            return
+        # Show download link first
+        st.download_button(
+            label="📥 Download PDF",
+            data=pdf_bytes,
+            file_name=os.path.basename(pdf_path),
+            mime="application/pdf"
+        )
         
-        # Get cached PDF bytes
-        try:
-            pdf_bytes = get_pdf_bytes(pdf_path)
-            
-            # Show download link
-            st.download_button(
-                label="📥 Download Original PDF",
-                data=pdf_bytes,
-                file_name=os.path.basename(pdf_path),
-                mime="application/pdf"
-            )
-            
-            # Fallback to image rendering (most reliable approach)
-            st.info("📝 Large PDFs may take a few seconds to render...")
-            with st.spinner("Rendering PDF pages..."):
-                images = render_pdf_pages(pdf_path, max_pages=15)
-            
-            if images:
-                for img_info in images:
-                    st.image(
-                        img_info['image_data'], 
-                        caption=f"Page {img_info['page_number']}",
-                        use_container_width=True
-                    )
-            else:
-                st.error("Failed to render PDF pages")
+        # Use Streamlit's PDF viewer - raise error if not available
+        
+        st.markdown("**PDF Viewer:**")
+        pdf_viewer(pdf_bytes, width=1400, height=height)
                     
-        except Exception as e:
-            st.error(f"Error displaying PDF: {e}")
+      
+
+
 
 def format_evaluation_result(result: Dict[str, Any]) -> None:
     """Format and display the evaluation result."""
@@ -222,7 +191,7 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
                 user_input=user_input.strip(),
                 max_evidence_passages=8,
                 print_evaluation=False,  # Don't print to console in streamlit
-                service_tier='flex'
+                service_tier=st.session_state.service_tier
             )
         
         if not evaluation_result:
@@ -259,6 +228,7 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
             if highlight_count > 0:
                 st.session_state.highlighted_pdf_path = highlighted_path
                 st.success(f"✅ Created {highlight_count} highlight annotations")
+                st.rerun()  # immediately refresh so the left viewer shows the highlighted PDF
             else:
                 st.warning("⚠️ No text passages could be highlighted in the PDF")
         
@@ -282,11 +252,42 @@ with col_pdf:
         help="Choose a clinical guideline PDF to analyze"
     )
     
-    selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
-    st.session_state.selected_pdf_path = selected_pdf_path
+    # Reset state if the selection changed
+    if selected_pdf_name != st.session_state.prev_pdf_name:
+        st.session_state.prev_pdf_name = selected_pdf_name
+        st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
+        st.session_state.highlighted_pdf_path = None
+        st.session_state.evaluation_result = None
     
-    # Display the PDF
-    display_pdf_viewer(selected_pdf_path, st.container())
+    # Service tier selection
+    st.session_state.service_tier = st.selectbox(
+        "⚙️ Service Tier",
+        options=["flex", "default"],
+        index=0 if st.session_state.service_tier == "flex" else 1,
+        help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
+    )
+    
+    # Decide which PDF to show - always show highlighted when available
+    base_pdf_path = PDF_OPTIONS[selected_pdf_name]
+    highlighted_path = st.session_state.get("highlighted_pdf_path")
+    if (
+        highlighted_path
+        and isinstance(highlighted_path, str)
+        and os.path.exists(highlighted_path)
+    ):
+        pdf_to_show = highlighted_path
+        st.caption("📄 Showing highlighted PDF")
+    else:
+        pdf_to_show = base_pdf_path
+        st.caption("📄 Showing original PDF")
+    
+    # Always use PDF viewer
+    display_pdf_embed(pdf_to_show, st.container(), height=1800)
+
+test_claim = '''
+    Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
+    typically given intravenously at 3 mg/kg daily on days 1-5 and 10 or 1-7 (total 18-21 mg/kg).
+    '''
 
 # Right column: Input and results
 with col_input:
@@ -295,6 +296,7 @@ with col_input:
     # User input
     user_input = st.text_area(
         "Clinical question or claim:",
+        value=test_claim.strip(),
         height=120,
         placeholder="Example: What is the recommended dosage regimen of liposomal amphotericin B for cutaneous leishmaniasis?",
         help="Enter a clinical question or claim to evaluate against the selected guideline"
@@ -329,35 +331,23 @@ with col_input:
                 with open(st.session_state.highlighted_pdf_path, "rb") as f:
                     highlighted_pdf_bytes = f.read()
                 
+                selected_path = st.session_state.get("selected_pdf_path", "guideline.pdf")
+                base_name = os.path.basename(selected_path) if selected_path else "guideline.pdf"
+                
                 st.download_button(
                     label="📥 Download Highlighted PDF",
                     data=highlighted_pdf_bytes,
-                    file_name=f"highlighted_{os.path.basename(st.session_state.selected_pdf_path)}",
+                    file_name=f"highlighted_{base_name}",
                     mime="application/pdf",
                     use_container_width=True
                 )
                 
-                # Display preview of highlighted PDF as images
-                st.subheader("📄 Highlighted PDF Preview")
-                with st.spinner("Rendering highlighted PDF..."):
-                    highlighted_images = render_pdf_pages(st.session_state.highlighted_pdf_path, max_pages=10)
-                
-                if highlighted_images:
-                    # Show first few pages with highlights
-                    for img_info in highlighted_images[:5]:  # Limit to first 5 pages for preview
-                        st.image(
-                            img_info['image_data'], 
-                            caption=f"Highlighted Page {img_info['page_number']}",
-                            use_container_width=True
-                        )
-                    
-                    if len(highlighted_images) > 5:
-                        st.info(f"Preview shows first 5 pages. Download the PDF to see all {len(highlighted_images)} pages.")
-                else:
-                    st.warning("Could not render highlighted PDF preview")
+                st.info("📖 Highlighted PDF is already shown in the embedded viewer on the left.")
+                print("✅ Highlighted PDF download ready")
                 
             except Exception as e:
                 st.error(f"Error loading highlighted PDF: {e}")
+                
 
 # Footer
 st.markdown("---")
