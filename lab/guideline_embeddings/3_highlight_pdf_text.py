@@ -5,8 +5,7 @@ from html import unescape
 from typing import List, Optional, Tuple
 
 import fitz  # PyMuPDF
-from rapidfuzz import fuzz, process
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz import fuzz
 
 
 def is_word_boundary_safe(text: str, full_text: str, start_pos: int) -> bool:
@@ -463,6 +462,42 @@ def highlight_text_in_pdf(
     return total_annots
 
 
+
+def extract_texts_from_evaluation_result(result: dict) -> List[dict]:
+    """
+    Extract texts to highlight from evaluate_claim_with_guidelines result.
+    
+    Args:
+        result: Result dictionary from evaluate_claim_with_guidelines
+        verbose: If True, print passage information during extraction
+        
+    Returns:
+        List of passage dictionaries with 'text', 'category', and 'page_number' keys
+    """
+    texts_to_highlight = []
+
+    for nhighlight_id in result['passage_ids_to_highlight']:
+        individual_passage = {'text': '', 'category': '', 'page_number': None}
+        
+        passage = result['ranked_passages'][nhighlight_id]
+        individual_passage['category'] = passage['category']
+        individual_passage['page_number'] = passage['page_number']
+        
+        if passage['category'] == 'table':
+            text_passage = passage['original_table_text'].split('||')
+            for i, cell in enumerate(text_passage):
+                table_passage = individual_passage.copy()
+                table_passage['text'] = cell.strip()
+                table_passage['category'] = passage['category']
+                table_passage['page_number'] = passage['page_number']
+                texts_to_highlight.append(table_passage)
+
+        if passage['category'] == 'main text chunk':
+            individual_passage['text'] = passage['original_text']
+            texts_to_highlight.append(individual_passage)
+    
+    return texts_to_highlight
+
 if __name__ == "__main__":
     
     test = """ecause the ASCO guideline a priori criteria to include
@@ -484,7 +519,7 @@ with formal exper"""
     # Advanced test with guideline evidence checker (uncomment to use)
     
     from guideline_evidence_checker import evaluate_claim_with_guidelines
-    test_claim_1 = '''
+    test_claim = '''
     Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
     typically given intravenously at 3 mg/kg daily on days 1-5 and 10 or 1-7 (total 18-21 mg/kg).
     '''
@@ -494,33 +529,13 @@ with formal exper"""
     # Evaluate the claim
     result = evaluate_claim_with_guidelines(
         user_input=test_claim.strip(),
-        max_evidence_passages=8,
+        max_evidence_passages=4,
         print_evaluation=True,
         service_tier='flex'
     )
     
-    texts_to_highlight = []
-    for nhighlight_id in result['passage_ids_to_highlight'] +[0]:
-        individual_passage = {'text': '', 'category': '', 'page_number': None}
-        print(f"Highlighted passage ID: {nhighlight_id}")
-        # print(f"Passage text: {result['ranked_passages'][nhighlight_id]}")
-        print("-----")
-        passage = result['ranked_passages'][nhighlight_id]
-        individual_passage['category'] = passage['category']
-        individual_passage['page_number'] = passage['page_number']
-        if passage['category'] == 'table':
-            text_passage = passage['original_table_text'].split('||')
-            for i, cell in enumerate(text_passage):
-                table_passage = individual_passage.copy()
-                table_passage['text'] = cell.strip()
-                table_passage['category'] = passage['category']
-                table_passage['page_number'] = passage['page_number']
-                texts_to_highlight.append(table_passage)
 
-
-        if passage['category'] == 'main text chunk':
-            individual_passage['text'] = passage['original_text']
-            texts_to_highlight.append(individual_passage)
+    texts_to_highlight = extract_texts_from_evaluation_result(result)
     
 #     texts_to_highlight = ['cutaneous leishmaniasis (CL)',
 #  'Liposomal amphotericin B',
