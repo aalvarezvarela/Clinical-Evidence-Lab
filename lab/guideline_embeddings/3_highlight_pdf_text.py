@@ -75,30 +75,43 @@ def create_flexible_pattern(text: str, fuzzy_level: int = 1) -> str:
     2 = allow character substitutions for common PDF issues
     """
     normalized = normalize_text_for_matching(text)
-    escaped = re.escape(normalized)
-    
+    # Escape user text first
+    pattern = re.escape(normalized)
+
     if fuzzy_level == 0:
-        return escaped
-    
-    # Level 1: Handle whitespace and hyphenation issues
-    pattern = escaped.replace(r'\ ', r'\s+')  # Multiple whitespace
-    pattern = pattern.replace(r'\-', r'[\-\u00AD]?')  # Optional hyphens/soft hyphens
-    
+        return pattern
+
+    # Level 1: tolerant whitespace and optional hyphen/soft-hyphen
+    # Replace literal escaped space with one-or-more whitespace
+    pattern = pattern.replace(r'\ ', r'\s+')
+    # Replace literal escaped hyphen with an OPTIONAL group that covers hyphen and soft hyphen
+    # Use alternation, not a character class
+    pattern = pattern.replace(r'\-', r'(?:\-|\u00AD)?')
+
     if fuzzy_level >= 2:
-        # Level 2: Handle common character substitutions
-        char_substitutions = {
+        # Use alternations everywhere, never character classes
+        subs = {
             'fi': r'(?:fi|ﬁ)',
             'fl': r'(?:fl|ﬂ)',
             'ff': r'(?:ff|ﬀ)',
-            "'": r"['\u2019\u2018]",
-            '"': r'["\u201C\u201D]',
-            '-': r'[\-\u2013\u2014\u00AD]',
+            "'":  r"(?:'|\u2019|\u2018)",
+            '"':  r'(?:"|\u201C|\u201D)',
+            # Hyphens and dashes already handled, but include en/em dashes here too
+            r'\-': r'(?:\-|\u2013|\u2014|\u00AD)',
         }
-        
-        for original, replacement in char_substitutions.items():
+        # Apply the multi-char ones first to avoid partial overlaps
+        # Order matters: longer keys first
+        for original, replacement in [('fi', subs['fi']),
+                                      ('fl', subs['fl']),
+                                      ('ff', subs['ff'])]:
             pattern = pattern.replace(re.escape(original), replacement)
-    
+        # Then single-char replacements
+        pattern = pattern.replace(re.escape("'"), subs["'"])
+        pattern = pattern.replace(re.escape('"'), subs['"'])
+        pattern = pattern.replace(r'\-', subs[r'\-'])
+
     return pattern
+
 
 
 @dataclass
