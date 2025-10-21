@@ -135,7 +135,21 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
     
     with col2:
         evidence_support = result.get('evidence_support', 'unknown').replace('_', ' ').title()
-        st.metric("Evidence Support", evidence_support)
+        
+        # Color code based on support level
+        if 'supported' in evidence_support.lower():
+            if 'not' in evidence_support.lower():
+                # Not Supported - Red
+                st.markdown(f'<div style="padding: 10px; border-radius: 5px; background-color: #ffebee; border-left: 4px solid #f44336;"><strong>Evidence Support</strong><br><span style="color: #d32f2f; font-size: 1.2em; font-weight: bold;">{evidence_support}</span></div>', unsafe_allow_html=True)
+            elif 'partially' in evidence_support.lower():
+                # Partially Supported - Orange
+                st.markdown(f'<div style="padding: 10px; border-radius: 5px; background-color: #fff3e0; border-left: 4px solid #ff9800;"><strong>Evidence Support</strong><br><span style="color: #f57c00; font-size: 1.2em; font-weight: bold;">{evidence_support}</span></div>', unsafe_allow_html=True)
+            else:
+                # Supported - Green
+                st.markdown(f'<div style="padding: 10px; border-radius: 5px; background-color: #e8f5e8; border-left: 4px solid #4caf50;"><strong>Evidence Support</strong><br><span style="color: #2e7d32; font-size: 1.2em; font-weight: bold;">{evidence_support}</span></div>', unsafe_allow_html=True)
+        else:
+            # Unknown/Other - Gray
+            st.metric("Evidence Support", evidence_support)
     
     with col3:
         highlight_count = len(result.get('passage_ids_to_highlight', []))
