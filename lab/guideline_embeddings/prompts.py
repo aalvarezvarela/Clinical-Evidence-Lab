@@ -21,7 +21,7 @@ Respond with a valid JSON object using **exactly** the following structure:
   "assessment_type": "claim" or "question",
   "evidence_support": "supported" or "partially_supported" or "not_supported",
   "reason": "If the input is a claim, explain why it is valid or invalid based on the evidence. If it is a question, provide the best possible answer based on the evidence.",
-  "passage_ids_to_highlight": [list of integer IDs of relevant passages]
+  "passage_ids_to_highlight": [list of integer IDs of relevant passages, empty list if none]
 }}
 ```
 Ensure that your output is **strictly valid JSON** and that **no additional text** appears outside the JSON block.

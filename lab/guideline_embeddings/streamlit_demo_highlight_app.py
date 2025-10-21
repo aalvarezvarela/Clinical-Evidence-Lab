@@ -121,9 +121,6 @@ def display_pdf_embed_bytes(pdf_bytes: bytes, col, height: int = 900):
         st.markdown("**PDF Viewer:**")
         pdf_viewer(pdf_bytes, width=1400, height=height)
                     
-      
-
-
 
 def format_evaluation_result(result: Dict[str, Any]) -> None:
     """Format and display the evaluation result."""

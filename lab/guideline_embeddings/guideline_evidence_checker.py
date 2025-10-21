@@ -178,7 +178,7 @@ def evaluate_claim_with_guidelines(
             messages=messages,
             temperature=temperature,
             service_tier=service_tier,
-            max_completion_tokens=1500,
+            max_completion_tokens=5000,
             response_format= {"type": "json_schema", "json_schema": OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT}
         )
         
