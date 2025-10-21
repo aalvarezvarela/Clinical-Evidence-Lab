@@ -43,6 +43,7 @@ spec.loader.exec_module(highlight_module)
 # Extract the functions we need
 extract_texts_from_evaluation_result = highlight_module.extract_texts_from_evaluation_result
 highlight_text_in_pdf = highlight_module.highlight_text_in_pdf
+highlight_text_in_pdf_to_bytes = highlight_module.highlight_text_in_pdf_to_bytes
 
 # Password protection - after imports are successful
 # password_gate('Clinical Guideline Evidence Highlighter')
@@ -69,8 +70,8 @@ PDF_OPTIONS = {
 # Session state initialization
 if "evaluation_result" not in st.session_state:
     st.session_state.evaluation_result = None
-if "highlighted_pdf_path" not in st.session_state:
-    st.session_state.highlighted_pdf_path = None
+if "highlighted_pdf_bytes" not in st.session_state:
+    st.session_state.highlighted_pdf_bytes = None
 if "selected_pdf_path" not in st.session_state:
     st.session_state.selected_pdf_path = None
 if "prev_pdf_name" not in st.session_state:
@@ -102,6 +103,21 @@ def display_pdf_embed(pdf_path: str, col, height: int = 900):
         
         # Use Streamlit's PDF viewer - raise error if not available
         
+        st.markdown("**PDF Viewer:**")
+        pdf_viewer(pdf_bytes, width=1400, height=height)
+
+def display_pdf_embed_bytes(pdf_bytes: bytes, col, height: int = 900):
+    """Display PDF from binary data using Streamlit's native PDF viewer."""
+    with col:
+        # Show download link first
+        st.download_button(
+            label="📥 Download PDF",
+            data=pdf_bytes,
+            file_name="guideline.pdf",
+            mime="application/pdf"
+        )
+        
+        # Use Streamlit's PDF viewer
         st.markdown("**PDF Viewer:**")
         pdf_viewer(pdf_bytes, width=1400, height=height)
                     
@@ -208,15 +224,9 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
         
         # Step 3: Generate highlighted PDF
         with st.spinner("🖍️ Creating highlighted PDF..."):
-            # Create temporary file for highlighted PDF
-            temp_dir = tempfile.gettempdir()
-            highlighted_filename = f"highlighted_{os.path.basename(pdf_path)}"
-            highlighted_path = os.path.join(temp_dir, highlighted_filename)
-            
-            # Highlight the PDF
-            highlight_count = highlight_text_in_pdf(
+            # Highlight the PDF and get binary data
+            highlighted_pdf_bytes, highlight_count = highlight_text_in_pdf_to_bytes(
                 input_pdf_path=pdf_path,
-                output_pdf_path=highlighted_path,
                 texts_to_highlight=texts_to_highlight,
                 case_sensitive=True,
                 whole_words=False,
@@ -226,9 +236,9 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
             )
             
             if highlight_count > 0:
-                st.session_state.highlighted_pdf_path = highlighted_path
+                st.session_state.highlighted_pdf_bytes = highlighted_pdf_bytes
                 st.success(f"✅ Created {highlight_count} highlight annotations")
-                st.rerun()  # immediately refresh so the left viewer shows the highlighted PDF
+                st.success("📖 The highlighted PDF is now shown in the viewer on the left!")
             else:
                 st.warning("⚠️ No text passages could be highlighted in the PDF")
         
@@ -240,58 +250,17 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
         st.code(traceback.format_exc())
         return None
 
+test_claim = '''
+Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
+given intravenously at 3 mg/kg daily on days 1-5 and 10 or 1-7 (total 18-21 mg/kg).
+    '''
+
 # Main layout: two columns
 col_pdf, col_input = st.columns([3, 2])
 
-# Left column: PDF selection and viewer
-with col_pdf:
-    # PDF selection
-    selected_pdf_name = st.selectbox(
-        "🗂️ Select Clinical Guideline",
-        options=list(PDF_OPTIONS.keys()),
-        help="Choose a clinical guideline PDF to analyze"
-    )
-    
-    # Reset state if the selection changed
-    if selected_pdf_name != st.session_state.prev_pdf_name:
-        st.session_state.prev_pdf_name = selected_pdf_name
-        st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
-        st.session_state.highlighted_pdf_path = None
-        st.session_state.evaluation_result = None
-    
-    # Service tier selection
-    st.session_state.service_tier = st.selectbox(
-        "⚙️ Service Tier",
-        options=["flex", "default"],
-        index=0 if st.session_state.service_tier == "flex" else 1,
-        help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
-    )
-    
-    # Decide which PDF to show - always show highlighted when available
-    base_pdf_path = PDF_OPTIONS[selected_pdf_name]
-    highlighted_path = st.session_state.get("highlighted_pdf_path")
-    if (
-        highlighted_path
-        and isinstance(highlighted_path, str)
-        and os.path.exists(highlighted_path)
-    ):
-        pdf_to_show = highlighted_path
-        st.caption("📄 Showing highlighted PDF")
-    else:
-        pdf_to_show = base_pdf_path
-        st.caption("📄 Showing original PDF")
-    
-    # Always use PDF viewer
-    display_pdf_embed(pdf_to_show, st.container(), height=1800)
-
-test_claim = '''
-    Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
-    typically given intravenously at 3 mg/kg daily on days 1-5 and 10 or 1-7 (total 18-21 mg/kg).
-    '''
-
-# Right column: Input and results
+# Right column: Input and results (process FIRST so PDF viewer sees updated state)
 with col_input:
-    st.subheader("🤔 Enter Your Question or Claim")
+    st.subheader("🔎 Enter your question or claim")
     
     # User input
     user_input = st.text_area(
@@ -323,31 +292,63 @@ with col_input:
         format_evaluation_result(st.session_state.evaluation_result)
         
         # Show highlighted PDF download if available
-        if st.session_state.highlighted_pdf_path and os.path.exists(st.session_state.highlighted_pdf_path):
+        if st.session_state.highlighted_pdf_bytes:
             st.markdown("---")
             st.subheader("🖍️ Download Highlighted PDF")
             
             try:
-                with open(st.session_state.highlighted_pdf_path, "rb") as f:
-                    highlighted_pdf_bytes = f.read()
-                
                 selected_path = st.session_state.get("selected_pdf_path", "guideline.pdf")
                 base_name = os.path.basename(selected_path) if selected_path else "guideline.pdf"
                 
                 st.download_button(
                     label="📥 Download Highlighted PDF",
-                    data=highlighted_pdf_bytes,
+                    data=st.session_state.highlighted_pdf_bytes,
                     file_name=f"highlighted_{base_name}",
                     mime="application/pdf",
                     use_container_width=True
                 )
                 
                 st.info("📖 Highlighted PDF is already shown in the embedded viewer on the left.")
-                print("✅ Highlighted PDF download ready")
                 
             except Exception as e:
-                st.error(f"Error loading highlighted PDF: {e}")
-                
+                st.error(f"Error preparing highlighted PDF download: {e}")
+
+# Left column: PDF selection and viewer (process AFTER right column so it sees updated state)
+with col_pdf:
+    # PDF selection
+    selected_pdf_name = st.selectbox(
+        "🗂️ Select Clinical Guideline",
+        options=list(PDF_OPTIONS.keys()),
+        help="Choose a clinical guideline PDF to analyze"
+    )
+    
+    # Reset state if the selection changed
+    if selected_pdf_name != st.session_state.prev_pdf_name:
+        st.session_state.prev_pdf_name = selected_pdf_name
+        st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
+        st.session_state.highlighted_pdf_bytes = None
+        st.session_state.evaluation_result = None
+    
+    # Service tier selection
+    st.session_state.service_tier = st.selectbox(
+        "⚙️ Service Tier",
+        options=["flex", "default"],
+        index=0 if st.session_state.service_tier == "flex" else 1,
+        help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
+    )
+    
+    # Decide which PDF to show - always show highlighted when available
+    base_pdf_path = PDF_OPTIONS[selected_pdf_name]
+    highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
+    if highlighted_bytes and isinstance(highlighted_bytes, bytes):
+        pdf_bytes_to_show = highlighted_bytes
+        st.caption("📄 Showing highlighted PDF")
+    else:
+        pdf_bytes_to_show = get_pdf_bytes(base_pdf_path)
+        st.caption("📄 Showing original PDF")
+    
+    # Always use PDF viewer
+    display_pdf_embed_bytes(pdf_bytes_to_show, st.container(), height=1800)
 
 # Footer
 st.markdown("---")

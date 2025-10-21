@@ -475,6 +475,119 @@ def highlight_text_in_pdf(
     return total_annots
 
 
+def highlight_text_in_pdf_to_bytes(
+    input_pdf_path: str,
+    texts_to_highlight: List[dict],
+    case_sensitive: bool = False,
+    whole_words: bool = False,
+    fuzzy_fallback: bool = True,
+    fuzzy_threshold: float = 0.8,
+    character_limit: int = 3
+) -> Tuple[bytes, int]:
+    """
+    Highlights texts_to_highlight in PDF and returns the result as binary data.
+    
+    Returns:
+        Tuple of (pdf_bytes, highlight_count)
+    """
+    doc = fitz.open(input_pdf_path)
+    total_annots = 0
+
+    # Build base flags to improve matching across line breaks and ligatures
+    flags = fitz.TEXT_DEHYPHENATE | fitz.TEXT_PRESERVE_LIGATURES
+    if not case_sensitive:
+        flags |= fitz.TEXT_IGNORECASE
+
+    # Track which texts have been found across all pages
+    texts_found = set()
+    
+    # PHASE 1: Normal matching across all pages
+    for passage in texts_to_highlight:
+        raw_text = passage['text']
+        page_number = passage.get('page_number', None)
+
+        if not raw_text or raw_text in texts_found or len(raw_text.strip()) < character_limit:
+            continue
+        
+        # Try flexible matching (fuzzy_level=2 by default)
+        pattern = create_flexible_pattern(raw_text, fuzzy_level=2)
+        
+        if whole_words:
+            pattern = rf"\b{pattern}\b"
+        
+        # Find all matches using regex
+        regex_flags = re.IGNORECASE if not case_sensitive else 0
+        for i, page in enumerate(doc):
+            if page_number is not None and i != (page_number):
+                continue
+            page_text = page.get_text(flags=flags)
+            matches = list(re.finditer(pattern, page_text, regex_flags))
+            
+            # For each regex match, search for the actual matched text in the PDF
+            for match in matches:
+                matched_text = match.group()
+                
+                # For single words, check word boundaries
+                if len(raw_text.split()) == 1:
+                    if not is_word_boundary_safe(matched_text, page_text, match.start()):
+                        continue
+                
+                # Search for the exact matched text in the PDF
+                quads = page.search_for(matched_text, quads=True, flags=flags)
+                
+                if quads:
+                    annot = page.add_highlight_annot(quads)
+                    annot.set_colors(stroke=(1, 1, 0))  # yellow
+                    annot.update()
+                    total_annots += 1
+                    texts_found.add(raw_text)
+
+    # PHASE 2: Fuzzy matching for unmatched texts (simplified for binary version)
+    unmatched_passages = []
+    for passage in texts_to_highlight:
+        if passage['text'] and passage['text'] not in texts_found and len(passage['text'].strip()) >= character_limit:
+            unmatched_passages.append(passage)
+    
+    if unmatched_passages and fuzzy_fallback:
+        threshold_percent = fuzzy_threshold * 100
+        
+        for passage in unmatched_passages:
+            raw_text = passage['text']
+            page_number = passage.get('page_number')
+            
+            # Search page by page for fuzzy matches
+            pages_to_search = [doc[page_number]] if page_number is not None else doc
+            
+            for page in pages_to_search:
+                if page_number is not None and page.number != page_number:
+                    continue
+                
+                page_text = page.get_text(flags=flags)
+                
+                fuzzy_hit = find_best_fuzzy_match(
+                    page_text, 
+                    raw_text, 
+                    threshold=threshold_percent,
+                    case_insensitive=not case_sensitive,
+                    use_density_optimization=False,
+                )
+                
+                if fuzzy_hit:
+                    quads = page.search_for(fuzzy_hit.matched_text, quads=True, flags=flags)
+                    if quads:
+                        annot = page.add_highlight_annot(quads)
+                        annot.set_colors(stroke=(1, 1, 0))  # yellow
+                        annot.update()
+                        total_annots += 1
+                        texts_found.add(raw_text)
+                        break
+
+    # Return PDF as bytes
+    pdf_bytes = doc.tobytes(deflate=True, garbage=4)
+    doc.close()
+    return pdf_bytes, total_annots
+
+
 
 def extract_texts_from_evaluation_result(result: dict) -> List[dict]:
     """
