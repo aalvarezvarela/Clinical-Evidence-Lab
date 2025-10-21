@@ -46,7 +46,7 @@ highlight_text_in_pdf = highlight_module.highlight_text_in_pdf
 highlight_text_in_pdf_to_bytes = highlight_module.highlight_text_in_pdf_to_bytes
 
 # Password protection - after imports are successful
-# password_gate('Clinical Guideline Evidence Highlighter')
+password_gate('Clinical Guideline Evidence Highlighter')
     
 
 
@@ -63,8 +63,8 @@ st.markdown("Enter a clinical question or claim to find supporting evidence in g
 # Available PDF options
 PDF_OPTIONS = {
     "Leishmaniasis (IDSA)": f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf",
-    "HER2 Cancer (ASCO)": f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf",
-    "Thyroid Carcinoma": f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
+    "HER2 Breast Cancer (ASCO)": f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf",
+    "Thyroid Carcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
 }
 
 # Session state initialization
@@ -214,11 +214,19 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
     try:
         # Step 1: Evaluate claim with guidelines
         with st.spinner("🔍 Analyzing claim against clinical guidelines..."):
+            # Extract PDF name from the selected PDF path for filtering
+            selected_pdf_name = None
+            if pdf_path:
+                pdf_filename = os.path.basename(pdf_path)
+                # Remove .pdf extension and use as filter
+                selected_pdf_name = pdf_filename.replace('.pdf', '')
+            
             evaluation_result = evaluate_claim_with_guidelines(
                 user_input=user_input.strip(),
-                max_evidence_passages=8,
+                max_evidence_passages=4,
                 print_evaluation=False,  # Don't print to console in streamlit
-                service_tier=st.session_state.service_tier
+                service_tier=st.session_state.service_tier,
+                pdf_name_filter=selected_pdf_name
             )
         
         if not evaluation_result:

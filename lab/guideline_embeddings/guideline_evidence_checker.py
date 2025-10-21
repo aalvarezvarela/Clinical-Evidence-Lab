@@ -95,6 +95,7 @@ def evaluate_claim_with_guidelines(
     user_input: str,
     ranked_passages: Optional[Dict[int, Dict[str, str]]] = None,
     query_params: Optional[Dict[str, Any]] = None,
+    pdf_name_filter: Optional[str] = None,
     max_evidence_passages: int = 10,
     model: str = "gpt-5",
     temperature: float = 1,
@@ -131,7 +132,7 @@ def evaluate_claim_with_guidelines(
         default_params = {
             "query": user_input,
             "top_k": 20,
-            "pdf_name_filter": None,
+            "pdf_name_filter": pdf_name_filter,
             "split_sentences": False,
             "reranker_device": "cuda",
             "reranker_model": "ncbi/MedCPT-Cross-Encoder"

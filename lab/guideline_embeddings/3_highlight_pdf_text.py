@@ -394,8 +394,7 @@ def highlight_text_in_pdf(
 
                 page_restriction = f" (restricted to page {page_number})" if page_number is not None else ""
                 print(f"  Searching page {int(page.number) + 1} for fuzzy match of '{raw_text[:50]}...'{page_restriction}")
-                if page.number ==42:
-                    pass
+
                 # Use density-optimized fuzzy matching (automatically finds best text fragment)
                 fuzzy_hit = find_best_fuzzy_match(
                     page_text, 
@@ -554,7 +553,7 @@ def highlight_text_in_pdf_to_bytes(
         for passage in unmatched_passages:
             raw_text = passage['text']
             page_number = passage.get('page_number')
-            
+            print("This is page_number: ", page_number)
             # Search page by page for fuzzy matches
             pages_to_search = [doc[page_number]] if page_number is not None else doc
             
