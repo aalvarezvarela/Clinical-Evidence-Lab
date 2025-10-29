@@ -13,8 +13,8 @@ sys.path.append(REPO_PATH)
 
 from query_rerankers import rerank_guidelines
 
+from prompts import GUIDELINE_EVIDENCE_CHECKER_PROMPT, OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT
 from src.prompts.Prompt import Prompt
-from prompts import GUIDELINE_EVIDENCE_CHECKER_PROMPT,OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT
 
 
 def format_evidence_passages(ranked_passages: Dict[int, Dict[str, str]], max_passages: int = 10) -> str:
@@ -96,6 +96,7 @@ def evaluate_claim_with_guidelines(
     ranked_passages: Optional[Dict[int, Dict[str, str]]] = None,
     query_params: Optional[Dict[str, Any]] = None,
     pdf_name_filter: Optional[str] = None,
+    chroma_dir: Optional[str] = None,
     max_evidence_passages: int = 10,
     model: str = "gpt-5",
     temperature: float = 1,
@@ -109,6 +110,8 @@ def evaluate_claim_with_guidelines(
         user_input: The clinical claim or question to evaluate
         ranked_passages: Pre-retrieved ranked passages. If None, will call query_rerankers
         query_params: Parameters for query_rerankers.py if ranked_passages is None
+        pdf_name_filter: Filter to limit search to specific PDF files
+        chroma_dir: Path to the Chroma database directory
         max_evidence_passages: Maximum number of evidence passages to send to the model
         model: OpenAI model to use for evaluation
         temperature: Temperature for model generation (lower = more deterministic)
@@ -142,7 +145,7 @@ def evaluate_claim_with_guidelines(
             default_params.update(query_params)
         
         # Call query_rerankers to get evidence
-        ranked_passages = rerank_guidelines(**default_params)
+        ranked_passages = rerank_guidelines(chroma_dir=chroma_dir, **default_params)
     
     if not ranked_passages:
         return {
@@ -278,6 +281,10 @@ if __name__ == "__main__":
     test_claim = "What is the recommended dosage regimen of liposomal amphotericin B (AmBisome) for the treatment of cutaneous leishmaniasis according to clinical guidelines?"
     print("🧪 Testing Guideline Evidence Checker...")
     
+    CHROMA_NAME = 'NCCN'
+
+    chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
+
     # Evaluate the claim
     result = evaluate_claim_with_guidelines(
         user_input=test_claim.strip(),

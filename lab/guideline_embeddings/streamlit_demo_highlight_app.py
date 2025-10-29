@@ -21,6 +21,8 @@ if not REPO_PATH:
 
 sys.path.append(REPO_PATH)
 
+CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
+
 
 # Import from the correct module name (3_highlight_pdf_text.py)
 import importlib.util
@@ -64,7 +66,8 @@ st.markdown("Enter a clinical question or claim to find supporting evidence in g
 PDF_OPTIONS = {
     "Leishmaniasis (IDSA)": f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf",
     "HER2 Breast Cancer (ASCO)": f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf",
-    "Thyroid Carcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
+    "Thyroid Carcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf",
+    "Diabetes": f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf",
 }
 
 # Session state initialization
@@ -226,7 +229,8 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
                 max_evidence_passages=4,
                 print_evaluation=False,  # Don't print to console in streamlit
                 service_tier=st.session_state.service_tier,
-                pdf_name_filter=selected_pdf_name
+                pdf_name_filter=selected_pdf_name,
+                chroma_dir=CHROMA_DIRPATH
             )
         
         if not evaluation_result:
@@ -236,6 +240,12 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
         # Step 2: Extract texts for highlighting
         with st.spinner("📝 Extracting text passages for highlighting..."):
             texts_to_highlight = extract_texts_from_evaluation_result(evaluation_result)
+        
+        # Check if evidence is not supported - skip highlighting if so
+        evidence_support = evaluation_result.get('evidence_support', '').lower()
+        if 'not_supported' in evidence_support or evidence_support == 'not supported':
+            st.info("ℹ️ Evidence is not supported - skipping PDF highlighting")
+            return evaluation_result
         
         if not texts_to_highlight:
             st.warning("No texts identified for highlighting")

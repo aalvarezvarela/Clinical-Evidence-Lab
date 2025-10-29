@@ -624,11 +624,20 @@ def extract_texts_from_evaluation_result(result: dict) -> List[dict]:
     return texts_to_highlight
 
 if __name__ == "__main__":
+    import dotenv
+    import os
+    import sys
+    
+    dotenv.load_dotenv()
+    REPO_PATH = os.getenv("REPO_PATH")
     
    
     # Set these variables to configure the highlighting
-    input_pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"  # Change this to your input PDF path
-    output_pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/IDSA/Leishmaniasis_highlighted.pdf"
+    input_pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf" 
+    name_pdf = input_pdf_path.split("/")[-1].replace(".pdf", "")
+    
+    # Change this to your input PDF path
+    output_pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary_highlighted.pdf"
     case_sensitive = True  # Set to True for case-sensitive matching
     whole_words = False  # Set to True to match whole words only
     fuzzy_fallback = True  # Enable fuzzy matching fallback
@@ -640,16 +649,20 @@ if __name__ == "__main__":
     
     from guideline_evidence_checker import evaluate_claim_with_guidelines
     test_claim = '''
-    Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
-    typically given intravenously at 3 mg/kg daily on days 1-5 and 10 or 1-7 (total 18-21 mg/kg).
+In resectable localized ampullary adenocarcinoma, the NCCN recommends proceeding to pancreatoduodenectomy performed at a high-volume tertiary center (≈15–20 pancreatic resections/year), with pathologic assessment aiming to retrieve at least 17 regional lymph nodes, and—if the patient is medically fit—starting adjuvant systemic therapy within 12 weeks after surgery.
     '''
-    test_claim = "What is the recommended dosage regimen of liposomal amphotericin B (AmBisome) for the treatment of cutaneous leishmaniasis according to clinical guidelines?"
+    # test_claim = "What is the recommended dosage regimen of liposomal amphotericin B (AmBisome) for the treatment of cutaneous leishmaniasis according to clinical guidelines?"
     print("🧪 Testing Guideline Evidence Checker...")
     
+    CHROMA_NAME = 'NCCN'
+
+    chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
     # Evaluate the claim
     result = evaluate_claim_with_guidelines(
         user_input=test_claim.strip(),
-        max_evidence_passages=4,
+        pdf_name_filter=name_pdf,
+        chroma_dir=chroma_dir,
+        max_evidence_passages=15,
         print_evaluation=True,
         service_tier='flex'
     )

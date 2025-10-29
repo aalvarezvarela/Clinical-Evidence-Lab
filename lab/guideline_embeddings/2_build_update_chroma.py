@@ -164,6 +164,7 @@ if __name__ == "__main__":
     dotenv.load_dotenv()
     REPO_PATH = os.getenv("REPO_PATH", "../../")
     pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/"
+    pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/"
     chroma_dir = f"{pkl_folder}/chroma_db/"
 
     build_chroma_from_pickles(pkl_folder, chroma_dir)

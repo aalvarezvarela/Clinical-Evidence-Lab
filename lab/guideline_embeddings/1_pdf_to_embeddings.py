@@ -135,7 +135,7 @@ def pdf_to_embeddings(
     output_folder: str | Path,
     embed_model_id: str = "Qwen/Qwen3-Embedding-0.6B",
     max_tokens: int = 600,
-    max_tokens_expanded: int = 12000,
+    max_tokens_expanded: int = 10000,
     batch_size: int = 2,
     keep_table_captions: bool = False,
     insert_table_placeholder: bool = False,
@@ -321,15 +321,16 @@ def pdf_to_embeddings(
 
 def main(pdf_path: str, output_folder: Optional[str] = None):
     """Example usage of the pdf_to_embeddings function."""
-    if output_folder is None:
-        output_folder = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/first_try/' if REPO_PATH else './output/'
+    
+    # Ensure output folder exists
+    Path(output_folder).mkdir(parents=True, exist_ok=True)
     
     result = pdf_to_embeddings(
         pdf_path=pdf_path,
         output_folder=output_folder,
         embed_model_id="Qwen/Qwen3-Embedding-0.6B",
         max_tokens=600,
-        batch_size=2
+        batch_size=6
     )
     print("Processing complete!")
     return result
@@ -345,8 +346,10 @@ if __name__ == "__main__":
             pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
             # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
             # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
-            output_file = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/'
-            main(pdf_path, output_file)
+            pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf"
+            pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+            output_path = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/'
+            main(pdf_path, output_path)
         else:
             print("Error: REPO_PATH environment variable not set. Please set it or provide command line arguments.")
             print("Usage: python pdf_to_embeddings.py <pdf_path> <output_folder>")

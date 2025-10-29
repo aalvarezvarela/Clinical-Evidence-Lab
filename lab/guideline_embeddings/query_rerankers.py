@@ -488,11 +488,13 @@ def to_pos_text_category(
 def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K, 
          pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
          split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
-         reranker_model: str = RERANKER_MODEL, print_results: bool = True):
+         reranker_model: str = RERANKER_MODEL, print_results: bool = True,
+         chroma_dir: str = CHROMA_DIR):
     
-    print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
+    print(f"🔹 Loading Chroma from: {chroma_dir}")
     print(f"🔹 Model: {MODEL_ID}")
     print(f"🔹 Query: '{query}' ")
+    
     if pdf_name_filter:
         print(f"🔹 PDF Filter: {pdf_name_filter}")
     
@@ -503,7 +505,7 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     if split_sentences:
         print(f"🔹 Will split chunks into sentences for reranking")
 
-    client = get_client(CHROMA_DIR)
+    client = get_client(chroma_dir)
     cols = get_collections(client)
     embedder = load_embedder(MODEL_ID)
     q_emb = embed_query(embedder, query)
@@ -554,6 +556,7 @@ if __name__ == "__main__":
     
     results = rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
          split_sentences=split_sentences, 
-         reranker_device=reranker_device, reranker_model=reranker_model)
+         reranker_device=reranker_device, reranker_model=reranker_model,
+         chroma_dir=CHROMA_DIR)
 
     
