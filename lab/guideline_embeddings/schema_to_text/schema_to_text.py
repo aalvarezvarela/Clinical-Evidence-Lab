@@ -26,7 +26,7 @@ def convert_diagram_to_text(
     diagram_text: str = "",
     model: str = "gpt-5-nano",
     temperature: float = 1,
-    service_tier: Literal['auto', 'default', 'flex', 'scale', 'priority'] = "default",
+    service_tier: Literal['default', 'flex'] = "default",
     print_conversion: bool = False,
     max_retries: int = 3,
     retry_delay: float = 1.0
@@ -175,7 +175,6 @@ def process_pdf_diagrams_to_text(
     temperature: float = 1,
     service_tier: Literal['default', 'flex'] = "default",
     print_conversion: bool = False,
-    save_annotated: bool = False,
     max_retries: int = 3,
     retry_delay: float = 1.0
 ) -> List[Dict[str, Any]]:
@@ -199,7 +198,7 @@ def process_pdf_diagrams_to_text(
     print(f"🔍 Analyzing PDF: {pdf_path}")
     
     # Extract diagrams using the existing schema_analysis function
-    diagrams_info = schema_analysis(pdf_path, save_annotated=save_annotated, display=False)
+    diagrams_info = schema_analysis(pdf_path, display=False)
     
     if not diagrams_info:
         print("No diagrams found in the PDF.")
@@ -238,6 +237,31 @@ def process_pdf_diagrams_to_text(
             print(f"❌ Failed to convert diagram {i+1}")
     
     return results
+
+
+def remove_base64_images(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Remove base64 image data from results to make the dictionary lighter.
+    
+    Args:
+        results: List of diagram conversion results with base64 images
+        
+    Returns:
+        List of results without base64 image data
+    """
+    lightened_results = []
+    
+    for result in results:
+        # Create a copy of the result dictionary
+        light_result = result.copy()
+        
+        # Remove the base64 image data if it exists
+        if 'image_base64' in light_result:
+            light_result.pop('image_base64')
+            
+        lightened_results.append(light_result)
+    
+    return lightened_results
 
 
 def print_conversion_summary(results: List[Dict[str, Any]]) -> None:
@@ -285,19 +309,19 @@ def print_conversion_summary(results: List[Dict[str, Any]]) -> None:
 if __name__ == "__main__":
     # Test with a sample PDF
     REPO_PATH = os.getenv("REPO_PATH", "")
-    pdf_name = "bladder.pdf"
+    pdf_name = "thymic.pdf"
     pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/{pdf_name}"
     
     print("🧪 Testing Schema to Text Conversion...")
-    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
 
     # Process all diagrams in the PDF
     results = process_pdf_diagrams_to_text(
         pdf_path=pdf_path,
         print_conversion=False,
-        save_annotated=False
     )
+    
+    results = remove_base64_images(results)
     
     # Print formatted results
     print_conversion_summary(results)
-    

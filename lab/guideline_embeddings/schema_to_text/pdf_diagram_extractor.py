@@ -377,7 +377,6 @@ def detect_diagrams(
     diag_ratio_threshold: float = 0.14,
     angle_tolerance: float = 10.0,
     zoom: float = 1.0,
-    save_annotated: bool = False,
     min_area: float = 6736.0,  # 1684 * 4 square units minimum
     display: bool = True,
 ) -> List[dict]:
@@ -576,36 +575,7 @@ def detect_diagrams(
         }
         
         diagrams.append(diagram_data)
-        
-        # Optionally save annotated page (only if requested)
-        if save_annotated:
-            try:
-                from PIL import Image, ImageDraw
-
-                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                draw = ImageDraw.Draw(img)
-                # Convert PDF coordinates to image coordinates
-                rect = region.bbox
-                x_scale = pix.width / page.rect.width
-                y_scale = pix.height / page.rect.height
-                x0 = rect.x0 * x_scale
-                y0 = rect.y0 * y_scale
-                x1 = rect.x1 * x_scale
-                y1 = rect.y1 * y_scale
-                # Draw rectangle (red, thickness=3)
-                for offset in range(3):
-                    draw.rectangle(
-                        [(x0 - offset, y0 - offset), (x1 + offset, y1 + offset)], outline=(255, 0, 0)
-                    )
-                out_path = f"page{region.page_number}_annotated.png"
-                img.save(out_path)
-                if display:
-                    print(f"Annotated page saved to {out_path}")
-            except ImportError:
-                # PIL not installed; skip annotation
-                if display:
-                    print("PIL not available for saving annotated images")
-                pass
+                
     
     doc.close()
     return diagrams
@@ -705,7 +675,7 @@ def display_diagrams(
     plt.show()
 
 
-def schema_analysis(pdf_path, save_annotated=False, display=False):  # pragma: no cover
+def schema_analysis(pdf_path, display=False):  # pragma: no cover
     """Demonstration of the diagram detector on the sample PDF.
 
     When executed as a script, this function runs the detector on
@@ -717,7 +687,7 @@ def schema_analysis(pdf_path, save_annotated=False, display=False):  # pragma: n
     """
     
     # The detect_diagrams function now handles all the detection, printing, and extraction
-    diagrams = detect_diagrams(pdf_path, save_annotated=save_annotated, display=display)
+    diagrams = detect_diagrams(pdf_path, display=display)
     
     # Display summary of extracted diagrams
     if diagrams:
@@ -777,5 +747,7 @@ if __name__ == "__main__":  # pragma: no cover
     
     
     pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+    
+    pdf_path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/clinical_guidelines/Thyroid Carcinoma.pdf"
 
-    diagrams_info = schema_analysis(pdf_path, False, True)
+    diagrams_info = schema_analysis(pdf_path, True)
