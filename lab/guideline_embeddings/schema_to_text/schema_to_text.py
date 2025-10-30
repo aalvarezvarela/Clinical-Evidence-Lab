@@ -59,6 +59,9 @@ Guidelines:
 - Use concise paragraphs suitable for a textbook explanation.
 - Avoid listing or bullet points—write continuous text.
 - Do not provide medical advice; simply describe what the diagram communicates.
+
+You must respond with a valid JSON object in this exact format:
+{"diagram_text": "your coherent explanatory text here"}
 """
 
     if diagram_text:
@@ -84,7 +87,7 @@ Guidelines:
             "type": "image_url",
             "image_url": {
                 "url": f"data:image/png;base64,{image_base64}",
-                "detail": "medium"
+                "detail": "high"
             }
         }
     ]
@@ -98,13 +101,14 @@ Guidelines:
     openai.api_key = os.getenv("OPENAI_API_KEY")
 
     try:
-        # Call the OpenAI API
+        # Call the OpenAI API with JSON object format
         response = openai.chat.completions.create(
             model=model,
             messages=messages,
             temperature=temperature,
             service_tier=service_tier,
-            max_completion_tokens=5000
+            max_completion_tokens=5000,
+            response_format={"type": "json_object"}
         )
         
         raw_response = response.choices[0].message.content
@@ -114,13 +118,24 @@ Guidelines:
         
         raw_response = raw_response.strip()
         
+        # Parse JSON response to extract diagram_text
+        try:
+            parsed_response = json.loads(raw_response)
+            diagram_text = parsed_response.get("diagram_text", "")
+            
+            if not diagram_text:
+                raise ValueError("No diagram_text found in response")
+                
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Failed to parse JSON response: {e}")
+        
         if print_conversion:
             print(f"\n📋 Diagram conversion result:")
-            print(raw_response[:500] + "..." if len(raw_response) > 500 else raw_response)
+            print(diagram_text[:500] + "..." if len(diagram_text) > 500 else diagram_text)
             print("\n" + "─" * 80 + "\n")
         
         return {
-            "schema_description": raw_response,
+            "schema_description": diagram_text,
             "success": True
         }
         
@@ -223,13 +238,13 @@ def print_conversion_summary(results: List[Dict[str, Any]]) -> None:
         print(f"   📱 Area: {result['area']:.0f}")
         
         if result.get('success', False):
-            description = result.get('text_description', '')
+            description = result.get('schema_description', '')
             preview = description[:200] + "..." if len(description) > 200 else description
             print(f"   ✅ Status: SUCCESS")
             print(f"   📝 Description preview: {preview}")
         else:
             print(f"   ❌ Status: FAILED")
-            print(f"   🚫 Error: {result.get('text_description', 'Unknown error')}")
+            print(f"   🚫 Error: {result.get('schema_description', 'Unknown error')}")
         
         if result.get('diagram_text'):
             extracted_text = result['diagram_text'][:100] + "..." if len(result['diagram_text']) > 100 else result['diagram_text']
@@ -257,9 +272,3 @@ if __name__ == "__main__":
     # Print formatted results
     print_conversion_summary(results)
     
-    # Optionally save results to JSON
-    if results:
-        output_file = f"{pdf_name}_diagram_conversions.json"
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(results, f, indent=2, ensure_ascii=False)
-        print(f"💾 Results saved to {output_file}")
