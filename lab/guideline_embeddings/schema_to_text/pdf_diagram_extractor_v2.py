@@ -376,7 +376,7 @@ def detect_diagrams(
     pdf_path: str,
     diag_ratio_threshold: float = 0.14,
     angle_tolerance: float = 10.0,
-    zoom: float = 2.0,
+    zoom: float = 1.0,
     save_annotated: bool = False,
     min_area: float = 6736.0,  # 1684 * 4 square units minimum
 ) -> List[dict]:
@@ -696,7 +696,7 @@ def display_diagrams(
     plt.show()
 
 
-def schema_analysis(pdf_path, save_annotated=False):  # pragma: no cover
+def schema_analysis(pdf_path, save_annotated=False, display=False):  # pragma: no cover
     """Demonstration of the diagram detector on the sample PDF.
 
     When executed as a script, this function runs the detector on
@@ -746,11 +746,12 @@ def schema_analysis(pdf_path, save_annotated=False):  # pragma: no cover
             print("-" * 50)
         
         # Display the diagrams visually
-        print("\nDisplaying diagrams visually...")
-        try:
-            display_diagrams(diagrams)
-        except Exception as e:
-            print(f"Could not display diagrams visually: {e}")
+        if display:
+            print("\nDisplaying diagrams visually...")
+            try:
+                display_diagrams(diagrams)
+            except Exception as e:
+                print(f"Could not display diagrams visually: {e}")
         return diagrams
 
 
@@ -767,4 +768,4 @@ if __name__ == "__main__":  # pragma: no cover
     
     # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
 
-    diagrams = schema_analysis(pdf_path, False)
+    diagrams_info = schema_analysis(pdf_path, False)
