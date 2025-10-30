@@ -8,11 +8,14 @@ Guidelines:
 - Focus on the **meaning and logic** conveyed by the diagram, not its visual layout or columns.
 - Express the relationships, sequences, and decision pathways in natural, fluent prose.
 - Summarize the medical reasoning, main concepts, and key actions or recommendations.
-- Ignore formatting details such as colors, shapes, or diagram structure.
+- Include all specific details present in the diagram, such as concentrations, dosages, time intervals, thresholds, or other numeric values when available.
 - Keep factual fidelity to the content visible; do not invent missing data.
 - Use concise paragraphs suitable for a textbook explanation.
-- Avoid listing or bullet points—write continuous text.
+- Avoid listing or bullet points when possible—write continuous text with semantic meaning.
 - Do not provide medical advice; simply describe what the diagram communicates.
+
+If the image is **not** a medical diagram, flowchart, or schema (e.g., if it's a publication cover page, logo, or decorative image), return the following:
+{{"diagram_text": "not a diagram"}}
 
 You must respond with a valid JSON object in this exact format:
 {{"diagram_text": "your coherent explanatory text here"}}

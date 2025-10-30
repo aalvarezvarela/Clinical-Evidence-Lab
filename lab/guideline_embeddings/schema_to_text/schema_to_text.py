@@ -24,8 +24,8 @@ from lab.guideline_embeddings.schema_to_text.schema_to_text_prompts import (
 def convert_diagram_to_text(
     image_base64: str,
     diagram_text: str = "",
-    model: str = "gpt-4o",
-    temperature: float = 0.3,
+    model: str = "gpt-5-nano",
+    temperature: float = 1,
     service_tier: Literal['auto', 'default', 'flex', 'scale', 'priority'] = "default",
     print_conversion: bool = False,
     max_retries: int = 3,
@@ -129,10 +129,8 @@ def convert_diagram_to_text(
             # Parse JSON response to extract diagram_text
             try:
                 parsed_response = json.loads(raw_response)
-                diagram_text_result = parsed_response.get("diagram_text", "")
+                diagram_text_result = parsed_response["diagram_text"]
                 
-                if not diagram_text_result:
-                    raise ValueError("No diagram_text found in response")
                     
             except json.JSONDecodeError as e:
                 raise ValueError(f"Failed to parse JSON response: {e}")
@@ -171,12 +169,12 @@ def convert_diagram_to_text(
     }
 
 
-def process_pdf_diagrams(
+def process_pdf_diagrams_to_text(
     pdf_path: str,
     model: str = "gpt-5-nano",
     temperature: float = 1,
     service_tier: Literal['default', 'flex'] = "default",
-    print_conversion: bool = True,
+    print_conversion: bool = False,
     save_annotated: bool = False,
     max_retries: int = 3,
     retry_delay: float = 1.0
@@ -201,7 +199,7 @@ def process_pdf_diagrams(
     print(f"🔍 Analyzing PDF: {pdf_path}")
     
     # Extract diagrams using the existing schema_analysis function
-    diagrams_info = schema_analysis(pdf_path, save_annotated=save_annotated)
+    diagrams_info = schema_analysis(pdf_path, save_annotated=save_annotated, display=False)
     
     if not diagrams_info:
         print("No diagrams found in the PDF.")
@@ -291,11 +289,12 @@ if __name__ == "__main__":
     pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/{pdf_name}"
     
     print("🧪 Testing Schema to Text Conversion...")
-    
+    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+
     # Process all diagrams in the PDF
-    results = process_pdf_diagrams(
+    results = process_pdf_diagrams_to_text(
         pdf_path=pdf_path,
-        print_conversion=True,
+        print_conversion=False,
         save_annotated=False
     )
     

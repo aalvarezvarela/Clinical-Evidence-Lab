@@ -379,6 +379,7 @@ def detect_diagrams(
     zoom: float = 1.0,
     save_annotated: bool = False,
     min_area: float = 6736.0,  # 1684 * 4 square units minimum
+    display: bool = True,
 ) -> List[dict]:
     """Detect pages that likely contain diagrams in a PDF and return full-page base64-encoded images with diagram text.
 
@@ -408,6 +409,8 @@ def detect_diagrams(
     min_area : float, optional
         Minimum area in square units for a region to be considered a valid diagram.
         Default is 6736.0 (1684 * 4) square units.
+    display : bool, optional
+        Whether to print progress and detection information. Default is True.
 
     Returns
     -------
@@ -504,22 +507,26 @@ def detect_diagrams(
                 region = DiagramRegion(page_number=page_number, bbox=bbox, diag_ratio=diag_ratio)
                 diagram_regions.append(region)
             else:
-                print(f"Page {page_number} region too small ({region_area:.0f} < {min_area:.0f}), skipping")
+                if display:
+                    print(f"Page {page_number} region too small ({region_area:.0f} < {min_area:.0f}), skipping")
     
     # Print detection summary
     if not diagram_regions:
-        print("No diagrams detected.")
+        if display:
+            print("No diagrams detected.")
         doc.close()
         return diagrams
     
-    print(f"Detected diagrams on {len(diagram_regions)} page(s).")
+    if display:
+        print(f"Detected diagrams on {len(diagram_regions)} page(s).")
     
     # Second pass: extract images and create output format
     for region in diagram_regions:
         page = doc[region.page_number]
         
         # Print region information
-        print(f"Page {region.page_number} | ratio={region.diag_ratio:.3f} | bbox={region.bbox}")
+        if display:
+            print(f"Page {region.page_number} | ratio={region.diag_ratio:.3f} | bbox={region.bbox}")
         
         # Extract full page as base64-encoded image (excluding borders)
         # Define border margins to exclude (typical page margins)
@@ -592,10 +599,12 @@ def detect_diagrams(
                     )
                 out_path = f"page{region.page_number}_annotated.png"
                 img.save(out_path)
-                print(f"Annotated page saved to {out_path}")
+                if display:
+                    print(f"Annotated page saved to {out_path}")
             except ImportError:
                 # PIL not installed; skip annotation
-                print("PIL not available for saving annotated images")
+                if display:
+                    print("PIL not available for saving annotated images")
                 pass
     
     doc.close()
@@ -708,42 +717,43 @@ def schema_analysis(pdf_path, save_annotated=False, display=False):  # pragma: n
     """
     
     # The detect_diagrams function now handles all the detection, printing, and extraction
-    diagrams = detect_diagrams(pdf_path, save_annotated=save_annotated)
+    diagrams = detect_diagrams(pdf_path, save_annotated=save_annotated, display=display)
     
     # Display summary of extracted diagrams
     if diagrams:
         print(f"\nExtracted {len(diagrams)} diagram(s) as base64-encoded images:")
-        for i, diagram in enumerate(diagrams):
-            print(f"Diagram {i+1}:")
-            print(f"  📄 Page: {diagram.get('page', 'unknown')}")
-            print(f"  📐 Diagram bbox: {diagram.get('coordinates', 'unknown')}")
-            print(f"  📏 Full page image size: {diagram.get('width', 0)}x{diagram.get('height', 0)} pixels")
-            print(f"  🏷️  Type: {diagram.get('type', 'unknown')}")
-            print(f"  📊 Diagram area: {diagram.get('area', 0):.0f} square units")
-            print(f"  🎯 Diagonal ratio: {diagram.get('diag_ratio', 0):.3f}")
-            
-            # Base64 info (now full page)
-            image_b64 = diagram.get('image_base64', '')
-            if isinstance(image_b64, str) and image_b64:
-                print(f"  💾 Full page base64 length: {len(image_b64)} characters")
-            
-            # Text extraction info
-            diagram_text = diagram.get('diagram_text', '')
-            if diagram_text:
-                text_lines = diagram_text.split('\n')
-                non_empty_lines = [line for line in text_lines if line.strip()]
-                print(f"  📝 Extracted text: {len(non_empty_lines)} lines from diagram bbox")
-                if non_empty_lines:
-                    # Show first few lines as preview
-                    preview_lines = non_empty_lines[:3]
-                    for j, line in enumerate(preview_lines):
-                        short_line = line[:50] + '...' if len(line) > 50 else line
-                        print(f"     Line {j+1}: {short_line}")
-                    if len(non_empty_lines) > 3:
-                        print(f"     ... and {len(non_empty_lines)-3} more lines")
-            else:
-                print(f"  📝 No text found in diagram bbox")
-            print("-" * 50)
+        if display:
+            for i, diagram in enumerate(diagrams):
+                print(f"Diagram {i+1}:")
+                print(f"  📄 Page: {diagram.get('page', 'unknown')}")
+                print(f"  📐 Diagram bbox: {diagram.get('coordinates', 'unknown')}")
+                print(f"  📏 Full page image size: {diagram.get('width', 0)}x{diagram.get('height', 0)} pixels")
+                print(f"  🏷️  Type: {diagram.get('type', 'unknown')}")
+                print(f"  📊 Diagram area: {diagram.get('area', 0):.0f} square units")
+                print(f"  🎯 Diagonal ratio: {diagram.get('diag_ratio', 0):.3f}")
+                
+                # Base64 info (now full page)
+                image_b64 = diagram.get('image_base64', '')
+                if isinstance(image_b64, str) and image_b64:
+                    print(f"  💾 Full page base64 length: {len(image_b64)} characters")
+                
+                # Text extraction info
+                diagram_text = diagram.get('diagram_text', '')
+                if diagram_text:
+                    text_lines = diagram_text.split('\n')
+                    non_empty_lines = [line for line in text_lines if line.strip()]
+                    print(f"  📝 Extracted text: {len(non_empty_lines)} lines from diagram bbox")
+                    if non_empty_lines:
+                        # Show first few lines as preview
+                        preview_lines = non_empty_lines[:3]
+                        for j, line in enumerate(preview_lines):
+                            short_line = line[:50] + '...' if len(line) > 50 else line
+                            print(f"     Line {j+1}: {short_line}")
+                        if len(non_empty_lines) > 3:
+                            print(f"     ... and {len(non_empty_lines)-3} more lines")
+                else:
+                    print(f"  📝 No text found in diagram bbox")
+                print("-" * 50)
         
         # Display the diagrams visually
         if display:
@@ -766,6 +776,6 @@ if __name__ == "__main__":  # pragma: no cover
     pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/{pdf_name}"
     
     
-    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
 
-    diagrams_info = schema_analysis(pdf_path, False)
+    diagrams_info = schema_analysis(pdf_path, False, True)
