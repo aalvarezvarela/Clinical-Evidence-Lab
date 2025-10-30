@@ -1,7 +1,8 @@
 import json
 import os
 import sys
-from typing import Any, Dict, List, Literal, Optional
+import time
+from typing import Any, Dict, List, Literal
 
 import dotenv
 import openai
@@ -20,7 +21,9 @@ def convert_diagram_to_text(
     model: str = "gpt-4o",
     temperature: float = 0.3,
     service_tier: Literal['auto', 'default', 'flex', 'scale', 'priority'] = "default",
-    print_conversion: bool = False
+    print_conversion: bool = False,
+    max_retries: int = 3,
+    retry_delay: float = 1.0
 ) -> Dict[str, Any]:
     """
     Convert a diagram image to text description using OpenAI's vision model.
@@ -32,10 +35,12 @@ def convert_diagram_to_text(
         temperature: Temperature for model generation
         service_tier: Service tier for API call
         print_conversion: Whether to print the conversion process
+        max_retries: Maximum number of retry attempts for API calls
+        retry_delay: Delay in seconds between retry attempts
         
     Returns:
         Dictionary containing the text conversion result with keys:
-        - text_description: Detailed text description of the diagram
+        - schema_description: Detailed text description of the diagram
         - raw_response: The raw model response
         - success: Boolean indicating if conversion was successful
     """
@@ -100,51 +105,75 @@ You must respond with a valid JSON object in this exact format:
     # Configure OpenAI API
     openai.api_key = os.getenv("OPENAI_API_KEY")
 
-    try:
-        # Call the OpenAI API with JSON object format
-        response = openai.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            service_tier=service_tier,
-            max_completion_tokens=5000,
-            response_format={"type": "json_object"}
-        )
-        
-        raw_response = response.choices[0].message.content
-        
-        if not raw_response:
-            raise ValueError("Received empty response from the model.")
-        
-        raw_response = raw_response.strip()
-        
-        # Parse JSON response to extract diagram_text
+    # Retry mechanism for API calls
+    last_error = None
+    for attempt in range(max_retries + 1):  # +1 because we want max_retries + 1 total attempts
         try:
-            parsed_response = json.loads(raw_response)
-            diagram_text = parsed_response.get("diagram_text", "")
+            if attempt > 0:
+                if print_conversion:
+                    print(f"🔄 Retry attempt {attempt}/{max_retries} after {retry_delay}s delay...")
+                time.sleep(retry_delay)
             
-            if not diagram_text:
-                raise ValueError("No diagram_text found in response")
+            # Call the OpenAI API with JSON object format
+            response = openai.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                service_tier=service_tier,
+                max_completion_tokens=5000,
+                response_format={"type": "json_object"}
+            )
+            
+            raw_response = response.choices[0].message.content
+            
+            if not raw_response:
+                raise ValueError("Received empty response from the model.")
+            
+            raw_response = raw_response.strip()
+            
+            # Parse JSON response to extract diagram_text
+            try:
+                parsed_response = json.loads(raw_response)
+                diagram_text_result = parsed_response.get("diagram_text", "")
                 
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse JSON response: {e}")
-        
-        if print_conversion:
-            print(f"\n📋 Diagram conversion result:")
-            print(diagram_text[:500] + "..." if len(diagram_text) > 500 else diagram_text)
-            print("\n" + "─" * 80 + "\n")
-        
-        return {
-            "schema_description": diagram_text,
-            "success": True
-        }
-        
-    except Exception as e:
-        print(f"❌ Error calling OpenAI API: {e}")
-        return {
-            "schema_description": "",
-            "success": False
-        }
+                if not diagram_text_result:
+                    raise ValueError("No diagram_text found in response")
+                    
+            except json.JSONDecodeError as e:
+                raise ValueError(f"Failed to parse JSON response: {e}")
+            
+            # Success - return the result
+            if print_conversion:
+                print(f"\n📋 Diagram conversion result:")
+                print(diagram_text_result[:500] + "..." if len(diagram_text_result) > 500 else diagram_text_result)
+                print("\n" + "─" * 80 + "\n")
+            
+            return {
+                "schema_description": diagram_text_result,
+                "success": True
+            }
+            
+        except Exception as e:
+            last_error = e
+            
+            # If this is not the last attempt, continue to retry
+            if attempt < max_retries:
+                if print_conversion:
+                    print(f"⚠️ Attempt {attempt + 1} failed: {str(e)}")
+                continue
+            
+            # If we've exhausted all retries, break and return failure
+            break
+    
+    # All retries failed
+    error_message = f"Failed after {max_retries + 1} attempts. Last error: {str(last_error)}"
+    if print_conversion:
+        print(f"❌ {error_message}")
+    
+    return {
+        "schema_description": "",
+        "success": False
+    }
 
 
 def process_pdf_diagrams(
@@ -153,7 +182,9 @@ def process_pdf_diagrams(
     temperature: float = 1,
     service_tier: Literal['default', 'flex'] = "default",
     print_conversion: bool = True,
-    save_annotated: bool = False
+    save_annotated: bool = False,
+    max_retries: int = 3,
+    retry_delay: float = 1.0
 ) -> List[Dict[str, Any]]:
     """
     Process all diagrams in a PDF and convert them to text descriptions.
@@ -165,6 +196,8 @@ def process_pdf_diagrams(
         service_tier: Service tier for API call
         print_conversion: Whether to print the conversion process
         save_annotated: Whether to save annotated diagrams
+        max_retries: Maximum number of retry attempts for API calls
+        retry_delay: Delay in seconds between retry attempts
         
     Returns:
         List of diagram results with text conversions
@@ -193,7 +226,9 @@ def process_pdf_diagrams(
             model=model,
             temperature=temperature,
             service_tier=service_tier,
-            print_conversion=print_conversion
+            print_conversion=print_conversion,
+            max_retries=max_retries,
+            retry_delay=retry_delay
         )
         
         # Combine diagram info with conversion result
