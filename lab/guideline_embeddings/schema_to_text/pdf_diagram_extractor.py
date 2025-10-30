@@ -1,758 +1,605 @@
 """
-PDF Diagram Extractor
+diagram_detector.py
 ====================
 
-This module provides functionality to automatically detect and extract diagrams
-from PDF files. It analyzes the layout of each page to identify regions that
-likely contain diagrams or flowcharts, extracts them as images, and returns
-them as base64-encoded strings along with their metadata.
+This module implements a simple heuristic‐based detector for identifying flow
+diagrams within PDF documents.  It relies on the PyMuPDF (``fitz``) library to
+parse the vector drawing instructions on each page.  The guiding intuition is
+that pages containing flow charts or diagrams typically contain many
+diagonally oriented line segments (for example, arrows pointing from one box to
+another), whereas text‐only pages or pages with simple tables mostly consist
+of horizontal or vertical lines (such as table borders).
 
-The detection algorithm works by:
-1. Analyzing text blocks on each page
-2. Identifying regions with concentrated text/visual elements
-3. Extracting those regions as separate images
-4. Returning coordinates, page numbers, and base64-encoded image data
+The ``detect_diagrams`` function below iterates over the pages of a PDF,
+extracts all line drawing commands and measures their orientation.  A line is
+considered "diagonal" if its angle deviates from horizontal or vertical by more
+than a small tolerance (default ±10°).  The ratio of diagonal lines to all
+lines is then compared against a threshold to decide whether a given page
+contains a diagram.  For pages classified as diagrams, the detector also
+computes a bounding box around all diagonal line segments to approximate the
+location of the diagram within the page.
 
-Usage example:
---------------
-    from pdf_diagram_extractor import extract_all_diagrams
-    
-    diagrams = extract_all_diagrams("document.pdf")
-    for i, diagram in enumerate(diagrams):
-        print(f"Diagram {i+1}: Page {diagram['page']}, "
-              f"Coords: {diagram['coordinates']}")
-        # Save base64 image or process further
+This approach is intentionally lightweight and does not rely on any external
+machine–learning models or heavy image processing.  It has been tuned on the
+provided ``ampullary.pdf`` document where pages 6–9 contain flow diagrams and
+pages 0–5 do not.  While this threshold (0.14) worked well on the sample
+document, users can adjust the ``diag_ratio_threshold`` parameter as needed
+when applying the detector to other PDFs.
+
+Example usage:
+
+    from diagram_detector import detect_diagrams
+
+    pdf_path = "ampullary.pdf"
+    diagrams = detect_diagrams(pdf_path)
+    for page_no, bbox in diagrams:
+        print(f"Page {page_no} has a diagram at {bbox}")
+
+Output:
+
+    Page 6 has a diagram at Rect(185.91, 264.42, 762.34, 475.61)
+    Page 7 has a diagram at Rect(111.84, 211.36, 768.01, 615.59)
+    Page 8 has a diagram at Rect(196.35, 251.79, 755.22, 555.86)
+    Page 9 has a diagram at Rect(196.35, 251.79, 755.22, 555.86)
+
 """
+
+from __future__ import annotations
 
 import base64
 import io
 import math
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Tuple
 
-import fitz  # type: ignore
+import fitz
+import numpy as np
 
 
-def _detect_drawing_elements(page: fitz.Page) -> Dict[str, List[Dict]]:
+@dataclass
+class DiagramRegion:
+    """Represents a detected diagram region on a PDF page.
+
+    Attributes
+    ----------
+    page_number : int
+        Zero‐based index of the page containing the detected diagram.
+    bbox : fitz.Rect
+        Bounding box enclosing the diagram region.  Coordinates are in the
+        coordinate system used by PyMuPDF, where the origin (0, 0) is at the
+        top‐left of the page and ``bbox.x1 > bbox.x0`` and ``bbox.y1 > bbox.y0``.
+    diag_ratio : float
+        Fraction of diagonal lines on the page.  This may be useful for
+        inspecting how confident the detector was in its decision.
     """
-    Detect drawing elements (lines, arrows, shapes) from PDF drawing commands.
-    
-    Args:
-        page: PyMuPDF page object
-        
-    Returns:
-        Dictionary with 'lines', 'curves', and 'arrows' keys containing detected elements
-    """
-    drawing_elements = {
-        'lines': [],
-        'curves': [],
-        'arrows': [],
-        'shapes': []
-    }
-    
-    try:
-        # Get drawing paths from the page
-        paths = page.get_drawings()
-        
-        for path in paths:
-            # Analyze each path for different types of elements
-            path_type, element_data = _analyze_path(path)
-            if path_type and element_data:
-                drawing_elements[path_type].append(element_data)
-                
-    except Exception as e:
-        # If drawing extraction fails, continue without drawing elements
-        pass
-    
-    return drawing_elements
+
+    page_number: int
+    bbox: fitz.Rect
+    diag_ratio: float
 
 
-def _analyze_path(path: Dict) -> Tuple[Optional[str], Optional[Dict]]:
+def _extract_lines(page: fitz.Page) -> List[Tuple[float, float, float, float]]:
+    """Return a list of all line segments drawn on a page.
+
+    Parameters
+    ----------
+    page : fitz.Page
+        The page from which to extract line segments.
+
+    Returns
+    -------
+    lines : list of (x0, y0, x1, y1)
+        A list of line segments, represented by their start and end points.
+
+    Notes
+    -----
+    PyMuPDF represents drawings as a collection of path instructions.  We
+    traverse these instructions and extract the ones whose operator is
+    ``'l'``, which denotes a straight line from the current point to a new
+    point.  Each extracted line is stored as a tuple of coordinates.
     """
-    Analyze a drawing path to determine if it's a line, arrow, curve, or shape.
+    lines: List[Tuple[float, float, float, float]] = []
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            op = item[0]
+            if op == "l":
+                # item is ('l', Point(x0, y0), Point(x1, y1))
+                p0, p1 = item[1], item[2]
+                lines.append((p0.x, p0.y, p1.x, p1.y))
+    return lines
+
+
+def _classify_lines(
+    lines: Iterable[Tuple[float, float, float, float]], angle_tolerance: float = 10.0
+) -> Tuple[int, int]:
+    """Count diagonal vs. total lines based on orientation.
+
+    Parameters
+    ----------
+    lines : iterable of (x0, y0, x1, y1)
+        The line segments to classify.
+    angle_tolerance : float, optional
+        Degrees within which a line is considered horizontal or vertical.
+
+    Returns
+    -------
+    diag_count : int
+        Number of lines considered diagonal.
+    total_count : int
+        Total number of lines.
+
+    Notes
+    -----
+    The orientation of a line is computed using `atan2(dy, dx)` where ``dx`` and
+    ``dy`` are the differences in x- and y-coordinates between the line's
+    endpoints.  Angles are normalized to the range [0°, 180°).  A line is
+    treated as horizontal if its angle is within ``angle_tolerance`` degrees
+    of 0° or 180°, and vertical if its angle is within ``angle_tolerance``
+    degrees of 90°.  Otherwise, it is marked as diagonal.
+    """
+    diag_count = 0
+    total_count = 0
+    for x0, y0, x1, y1 in lines:
+        dx = x1 - x0
+        dy = y1 - y0
+        # Skip zero length lines to avoid division by zero
+        if dx == 0 and dy == 0:
+            continue
+        # Compute angle in degrees (absolute value within 0..180)
+        angle = abs(math.degrees(math.atan2(dy, dx)))
+        total_count += 1
+        # Horizontal: near 0° or near 180° (within tolerance)
+        if angle <= angle_tolerance or angle >= 180 - angle_tolerance:
+            continue
+        # Vertical: near 90°
+        if 90 - angle_tolerance <= angle <= 90 + angle_tolerance:
+            continue
+        # Otherwise, diagonal
+        diag_count += 1
+    return diag_count, total_count
+
+
+def _find_main_diagram_cluster(
+    diagonal_lines: List[Tuple[float, float, float, float]], 
+    page_rect: fitz.Rect
+) -> List[Tuple[float, float, float, float]]:
+    """
+    Find the main cluster of diagonal lines, excluding isolated lines in margins.
     
-    Args:
-        path: Drawing path dictionary from PyMuPDF
-        
-    Returns:
-        Tuple of (element_type, element_data) or (None, None)
+    This function groups diagonal lines by proximity and returns the largest cluster,
+    which is most likely to represent the main diagram content.
     """
-    try:
-        items = path.get('items', [])
-        if not items:
-            return None, None
+    if not diagonal_lines:
+        return []
+    
+    # Less restrictive margin filtering - only exclude clear header/footer areas
+    top_margin = page_rect.height * 0.05  # Top 5% of page
+    bottom_margin = page_rect.height * 0.95  # Bottom 5% of page
+    
+    # Filter out only clearly marginal lines
+    content_lines = []
+    for x0, y0, x1, y1 in diagonal_lines:
+        # Get center point of line
+        center_y = (y0 + y1) / 2
         
-        # Extract coordinates from path items
-        points = []
-        for item in items:
-            if item[0] in ['l', 'm']:  # line_to, move_to
-                points.append((item[1].x, item[1].y))
-            elif item[0] == 'c':  # curve_to
-                # For curves, we'll take the end point
-                points.append((item[3].x, item[3].y))
+        # Only skip lines that are clearly in header/footer margins
+        if center_y < top_margin or center_y > bottom_margin:
+            # But keep them if they're long enough (might be part of diagram)
+            line_length = math.sqrt((x1 - x0)**2 + (y1 - y0)**2)
+            if line_length < 30:  # Skip only very short lines in margins
+                continue
         
-        if len(points) < 2:
-            return None, None
-        
-        # Calculate path properties
-        total_length = 0
-        angles = []
-        
-        for i in range(1, len(points)):
-            x1, y1 = points[i-1]
-            x2, y2 = points[i]
+        content_lines.append((x0, y0, x1, y1))
+    
+    if not content_lines:
+        return diagonal_lines  # Return all if filtering removes everything
+    
+    # Use more generous clustering to capture entire diagrams
+    clusters = []
+    used = set()
+    
+    for i, line in enumerate(content_lines):
+        if i in used:
+            continue
             
-            # Calculate segment length
-            length = math.sqrt((x2 - x1)**2 + (y2 - y1)**2)
-            total_length += length
-            
-            # Calculate angle
-            if length > 0:
-                angle = math.atan2(y2 - y1, x2 - x1)
-                angles.append(angle)
+        cluster = [line]
+        used.add(i)
         
-        if total_length < 10:  # Skip very short paths
-            return None, None
+        # Expand cluster iteratively to include nearby lines
+        changed = True
+        while changed:
+            changed = False
+            for j, other_line in enumerate(content_lines):
+                if j in used:
+                    continue
+                    
+                # Check if this line is close to any line in the current cluster
+                for cluster_line in cluster:
+                    if _lines_are_nearby(cluster_line, other_line, max_distance=200):
+                        cluster.append(other_line)
+                        used.add(j)
+                        changed = True
+                        break
         
-        # Determine bounding box
-        x_coords = [p[0] for p in points]
-        y_coords = [p[1] for p in points]
-        bbox = fitz.Rect(min(x_coords), min(y_coords), max(x_coords), max(y_coords))
-        
-        element_data = {
-            'points': points,
-            'length': total_length,
-            'bbox': bbox,
-            'angles': angles,
-            'stroke_width': path.get('width', 1.0),
-            'color': path.get('stroke', None)
-        }
-        
-        # Classify the path
-        if _is_arrow_path(path, points, angles):
-            return 'arrows', element_data
-        elif _is_straight_line(points, angles):
-            return 'lines', element_data
-        elif len(points) > 2 and _has_curves(items):
-            return 'curves', element_data
-        elif _is_shape(points, angles):
-            return 'shapes', element_data
-        
-        return None, None
-        
-    except Exception:
-        return None, None
-
-
-def _is_arrow_path(path: Dict, points: List[Tuple[float, float]], angles: List[float]) -> bool:
-    """Check if a path represents an arrow."""
-    try:
-        # Look for arrow markers or specific path patterns
-        items = path.get('items', [])
-        
-        # Check for arrowhead markers (common in PDF drawing)
-        if any('arrow' in str(item).lower() for item in items):
-            return True
-        
-        # Check for arrowhead-like angle patterns at the end
-        if len(angles) >= 3:
-            # Look for sharp angle changes at the end (typical arrowhead pattern)
-            last_angles = angles[-3:]
-            angle_changes = []
-            for i in range(1, len(last_angles)):
-                change = abs(last_angles[i] - last_angles[i-1])
-                # Normalize angle difference
-                if change > math.pi:
-                    change = 2 * math.pi - change
-                angle_changes.append(change)
-            
-            # If there are sharp angle changes (> 120 degrees), might be arrowhead
-            if any(change > math.pi * 2/3 for change in angle_changes):
-                return True
-        
-        return False
-    except Exception:
-        return False
-
-
-def _is_straight_line(points: List[Tuple[float, float]], angles: List[float]) -> bool:
-    """Check if points form approximately straight lines."""
-    if len(points) < 2:
-        return False
+        clusters.append(cluster)
     
-    if len(angles) <= 1:
+    # Return the largest cluster, or all lines if we have few clusters
+    if clusters:
+        if len(clusters) == 1:
+            return content_lines  # Only one cluster, return all content lines
+        else:
+            main_cluster = max(clusters, key=len)
+            # If main cluster is much larger than others, use it; otherwise use all
+            if len(main_cluster) >= len(content_lines) * 0.6:  # Main cluster has 60%+ of lines
+                return main_cluster
+            else:
+                return content_lines  # Multiple similar clusters, use all
+    else:
+        return content_lines
+
+
+def _lines_are_nearby(
+    line1: Tuple[float, float, float, float], 
+    line2: Tuple[float, float, float, float], 
+    max_distance: float
+) -> bool:
+    """Check if two lines are close enough to be part of the same diagram."""
+    x0_1, y0_1, x1_1, y1_1 = line1
+    x0_2, y0_2, x1_2, y1_2 = line2
+    
+    # Check multiple distance measures to be more flexible
+    
+    # 1. Distance between centers
+    center1_x, center1_y = (x0_1 + x1_1) / 2, (y0_1 + y1_1) / 2
+    center2_x, center2_y = (x0_2 + x1_2) / 2, (y0_2 + y1_2) / 2
+    center_distance = math.sqrt((center2_x - center1_x)**2 + (center2_y - center1_y)**2)
+    
+    if center_distance <= max_distance:
         return True
     
-    # Check if all angles are similar (straight line)
-    first_angle = angles[0]
-    angle_threshold = math.pi / 12  # 15 degrees
+    # 2. Minimum distance between any endpoints
+    points1 = [(x0_1, y0_1), (x1_1, y1_1)]
+    points2 = [(x0_2, y0_2), (x1_2, y1_2)]
     
-    return all(abs(angle - first_angle) < angle_threshold or 
-              abs(abs(angle - first_angle) - math.pi) < angle_threshold 
-              for angle in angles)
-
-
-def _has_curves(items: List) -> bool:
-    """Check if path contains curve commands."""
-    return any(item[0] == 'c' for item in items)
-
-
-def _is_shape(points: List[Tuple[float, float]], angles: List[float]) -> bool:
-    """Check if points form a closed shape."""
-    if len(points) < 3:
-        return False
+    min_endpoint_distance = float('inf')
+    for p1 in points1:
+        for p2 in points2:
+            dist = math.sqrt((p2[0] - p1[0])**2 + (p2[1] - p1[1])**2)
+            min_endpoint_distance = min(min_endpoint_distance, dist)
     
-    # Check if path is closed (first and last points are close)
-    first_point = points[0]
-    last_point = points[-1]
-    distance = math.sqrt((first_point[0] - last_point[0])**2 + 
-                        (first_point[1] - last_point[1])**2)
-    
-    return distance < 5  # Close enough to be considered closed
+    return min_endpoint_distance <= max_distance * 0.7  # Slightly more restrictive for endpoints
 
 
-def _detect_regions_with_drawing_elements(
-    page: fitz.Page,
-    drawing_elements: Dict[str, List[Dict]],
-    margin: float = 10.0,
-    min_area: float = 500.0,
-    min_elements: int = 2
-) -> List[Dict]:
-    """
-    Detect diagram regions based on concentration of drawing elements.
+def _inflate_box(bbox: fitz.Rect, page_rect: fitz.Rect,
+                 grow_pct: float = 0.0, min_px: float = 20.0) -> fitz.Rect:
+    """Inflate the bounding box by a percentage of its size plus minimum pixels."""
+    dx = max(min_px, bbox.width * grow_pct)
+    dy = max(min_px, bbox.height * grow_pct)
+    return fitz.Rect(
+        max(page_rect.x0, bbox.x0 - dx),
+        max(page_rect.y0, bbox.y0 - dy),
+        min(page_rect.x1, bbox.x1 + dx),
+        min(page_rect.y1, bbox.y1 + dy),
+    )
+
+
+def _union_nearby_text_blocks(page: fitz.Page, bbox: fitz.Rect, halo: float = 15.0) -> fitz.Rect:
+    """Union only small text blocks that are clearly diagram labels, excluding headers/footers."""
+    def expand(r: fitz.Rect, h: float) -> fitz.Rect:
+        return fitz.Rect(r.x0 - h, r.y0 - h, r.x1 + h, r.y1 + h)
+
+    eb = expand(bbox, halo)
+    blocks = page.get_text("blocks")  # list of (x0, y0, x1, y1, text, ...)
     
-    Args:
-        page: PyMuPDF page object
-        drawing_elements: Dictionary of detected drawing elements
-        margin: Margin around detected regions
-        min_area: Minimum area for a region
-        min_elements: Minimum number of drawing elements for a region
+    # Define header/footer regions (top 10% and bottom 15% of page)
+    header_y = page.rect.height * 0.10
+    footer_y = page.rect.height * 0.85
+    
+    for b in blocks:
+        br = fitz.Rect(b[0], b[1], b[2], b[3])
         
-    Returns:
-        List of detected regions
-    """
-    regions = []
-    page_rect = page.rect
-    
-    # Combine all drawing elements
-    all_elements = []
-    for element_type, elements in drawing_elements.items():
-        for element in elements:
-            element['type'] = element_type
-            all_elements.append(element)
-    
-    if len(all_elements) < min_elements:
-        return regions
-    
-    # Group nearby drawing elements
-    element_clusters = _cluster_drawing_elements(all_elements, max_distance=100.0)
-    
-    for cluster in element_clusters:
-        if len(cluster) >= min_elements:
-            # Create bounding box for cluster
-            all_bboxes = [elem['bbox'] for elem in cluster]
-            union_bbox = all_bboxes[0]
-            for bbox in all_bboxes[1:]:
-                union_bbox |= bbox
-            
-            # Expand with margin
-            expanded = fitz.Rect(
-                max(page_rect.x0, union_bbox.x0 - margin),
-                max(page_rect.y0, union_bbox.y0 - margin),
-                min(page_rect.x1, union_bbox.x1 + margin),
-                min(page_rect.y1, union_bbox.y1 + margin),
-            )
-            
-            area = expanded.width * expanded.height
-            if area >= min_area:
-                # Count different types of elements
-                element_counts = {}
-                total_length = 0
-                for elem in cluster:
-                    elem_type = elem['type']
-                    element_counts[elem_type] = element_counts.get(elem_type, 0) + 1
-                    total_length += elem.get('length', 0)
-                
-                regions.append({
-                    'rect': expanded,
-                    'area': area,
-                    'type': 'drawing_based',
-                    'element_count': len(cluster),
-                    'element_types': element_counts,
-                    'total_drawing_length': total_length,
-                    'drawing_density': total_length / area if area > 0 else 0
-                })
-    
-    return regions
-
-
-def _cluster_drawing_elements(elements: List[Dict], max_distance: float = 100.0) -> List[List[Dict]]:
-    """
-    Cluster nearby drawing elements.
-    
-    Args:
-        elements: List of drawing elements with bbox
-        max_distance: Maximum distance for clustering
-        
-    Returns:
-        List of clusters
-    """
-    if not elements:
-        return []
-    
-    clusters = []
-    used = set()
-    
-    for i, element in enumerate(elements):
-        if i in used:
+        # Skip header/footer blocks
+        if br.y0 < header_y or br.y0 > footer_y:
             continue
         
-        cluster = [element]
-        used.add(i)
+        # Only include small text blocks that are likely diagram labels
+        block_width = br.width
+        block_height = br.height
         
-        # Find nearby elements
-        elem_center = (
-            (element['bbox'].x0 + element['bbox'].x1) / 2,
-            (element['bbox'].y0 + element['bbox'].y1) / 2
-        )
-        
-        for j, other_element in enumerate(elements):
-            if j in used:
-                continue
+        # Skip very large text blocks (likely paragraphs, not labels)
+        if block_width > bbox.width * 0.8 or block_height > bbox.height * 0.3:
+            continue
             
-            other_center = (
-                (other_element['bbox'].x0 + other_element['bbox'].x1) / 2,
-                (other_element['bbox'].y0 + other_element['bbox'].y1) / 2
+        # Only include if the block is actually close to the diagram
+        if eb.intersects(br):
+            # Limit how much we can expand
+            new_bbox = fitz.Rect(
+                min(bbox.x0, br.x0), min(bbox.y0, br.y0),
+                max(bbox.x1, br.x1), max(bbox.y1, br.y1)
             )
             
-            distance = math.sqrt(
-                (elem_center[0] - other_center[0])**2 + 
-                (elem_center[1] - other_center[1])**2
-            )
+            # Only accept if the expansion is reasonable
+            if (new_bbox.width <= bbox.width * 1.3 and 
+                new_bbox.height <= bbox.height * 1.3):
+                bbox = new_bbox
+    return bbox
+
+
+def _union_nearby_vectors(page: fitz.Page, bbox: fitz.Rect, halo: float = 15.0) -> fitz.Rect:
+    """Include only small orthogonal shapes that are clearly part of the diagram."""
+    def center(x0, y0, x1, y1): 
+        return (0.5*(x0+x1), 0.5*(y0+y1))
+    
+    eb = fitz.Rect(bbox.x0 - halo, bbox.y0 - halo, bbox.x1 + halo, bbox.y1 + halo)
+    original_bbox = bbox
+    
+    for dr in page.get_drawings():
+        for it in dr["items"]:
+            op = it[0]
+            if op == "l":  # line segment
+                x0, y0, x1, y1 = it[1].x, it[1].y, it[2].x, it[2].y
+                cx, cy = center(x0, y0, x1, y1)
+                
+                # Only include lines that are clearly within the diagram area
+                if eb.contains(fitz.Point(cx, cy)):
+                    # Skip very long lines that might be page borders
+                    line_length = math.sqrt((x1-x0)**2 + (y1-y0)**2)
+                    if line_length > max(bbox.width, bbox.height) * 0.8:
+                        continue
+                        
+                    new_bbox = fitz.Rect(min(bbox.x0, x0, x1), min(bbox.y0, y0, y1),
+                                       max(bbox.x1, x0, x1), max(bbox.y1, y0, y1))
+                    
+                    # Only accept reasonable expansions
+                    if (new_bbox.width <= original_bbox.width * 1.2 and 
+                        new_bbox.height <= original_bbox.height * 1.2):
+                        bbox = new_bbox
+                        
+            elif op == "re":  # rectangle path
+                r = it[1] if isinstance(it[1], fitz.Rect) else None
+                if r and eb.intersects(r):
+                    # Skip very large rectangles
+                    if r.width > bbox.width * 0.5 or r.height > bbox.height * 0.5:
+                        continue
+                        
+                    new_bbox = fitz.Rect(min(bbox.x0, r.x0), min(bbox.y0, r.y0),
+                                       max(bbox.x1, r.x1), max(bbox.y1, r.y1))
+                    
+                    # Only accept reasonable expansions  
+                    if (new_bbox.width <= original_bbox.width * 1.2 and 
+                        new_bbox.height <= original_bbox.height * 1.2):
+                        bbox = new_bbox
+    return bbox
+
+
+def detect_diagrams(
+    pdf_path: str,
+    diag_ratio_threshold: float = 0.14,
+    angle_tolerance: float = 10.0,
+    zoom: float = 1.0,
+    save_annotated: bool = False,
+    min_area: float = 6736.0,  # 1684 * 4 square units minimum
+) -> List[dict]:
+    """Detect pages that likely contain diagrams in a PDF and return full-page base64-encoded images with diagram text.
+
+    The function iterates through all pages of the given PDF and classifies
+    pages based on the ratio of diagonal line segments to the total number
+    of line segments.  For pages exceeding ``diag_ratio_threshold``, a
+    bounding box around all diagonal lines is computed to approximate the
+    diagram's extent. Each detected diagram returns a full-page base64-encoded 
+    image (excluding borders) and text extracted from the diagram bbox area only.
+
+    Parameters
+    ----------
+    pdf_path : str
+        Path to the PDF file to analyze.
+    diag_ratio_threshold : float, optional
+        Minimum fraction of diagonal lines required to classify a page as
+        containing a diagram.  A value between 0 and 1.0.  Empirically, a
+        threshold of 0.14 worked well on the provided sample document.
+    angle_tolerance : float, optional
+        Tolerance for distinguishing horizontal or vertical lines from
+        diagonal ones, in degrees.  The default of ±10° makes the
+        classifier robust to slightly skewed lines.
+    zoom : float, optional
+        Scale factor for rendering the extracted diagrams as images.
+    save_annotated : bool, optional
+        Whether to save annotated PNG files showing detected regions.
+    min_area : float, optional
+        Minimum area in square units for a region to be considered a valid diagram.
+        Default is 6736.0 (1684 * 4) square units.
+
+    Returns
+    -------
+    diagrams : list of dict
+        A list of detected diagrams with base64-encoded full-page images and metadata.
+        Each dictionary contains: 'page', 'coordinates', 'image_base64', 
+        'width', 'height', 'diag_ratio', 'type', 'area', 'diagram_text', 'raw_diagram_text'.
+    """
+    
+    diagrams: List[dict] = []
+    diagram_regions: List[DiagramRegion] = []
+    
+    doc = fitz.open(pdf_path)
+    
+    # First pass: detect diagram regions
+    for page_number in range(len(doc)):
+        page = doc[page_number]
+        lines = _extract_lines(page)
+        diag_count, total_count = _classify_lines(lines, angle_tolerance)
+        # Avoid division by zero; treat pages with no lines as non-diagrams
+        diag_ratio = (diag_count / total_count) if total_count else 0.0
+        if diag_ratio >= diag_ratio_threshold:
+            # Compute bounding box around all diagonal lines
+            if diag_count == 0:
+                continue  # Shouldn't happen when ratio >= threshold
             
-            if distance <= max_distance:
-                cluster.append(other_element)
-                used.add(j)
-        
-        if len(cluster) >= 1:  # Keep all clusters
-            clusters.append(cluster)
-    
-    return clusters
-
-
-def detect_diagram_regions(
-    page: fitz.Page,
-    min_blocks: int = 3,
-    y_range: Optional[Tuple[float, float]] = None,
-    margin: float = 5.0,
-    min_area: float = 1000.0,
-    *,
-    min_area_ratio: float = 0.01,  # new: minimum fraction of page area
-    max_chars: int = 200,          # new: maximum text characters per region
-    include_drawing_elements: bool = True,  # new: include arrow/line detection
-    min_drawing_elements: int = 2   # new: minimum drawing elements for region
-) -> List[Dict]:
-    """
-    Detect potential diagram regions on a PDF page.
-    Now includes detection of drawing elements (arrows, lines, curves).
-    """
-    page_rect = page.rect
-    page_area = page_rect.width * page_rect.height
-
-    regions = []
-
-    # Original text-based detection
-    blocks = page.get_text("blocks")
-    text_regions = []
-    
-    if blocks:
-        # Filter blocks by vertical range and remove trivial ones
-        filtered_blocks = []
-        for blk in blocks:
-            x0, y0, x1, y1, text, block_no, block_type = blk
-            if y_range is not None:
-                lo, hi = y_range
-                if not (lo * page_rect.height <= y0 <= hi * page_rect.height):
+            # First, collect all diagonal lines
+            diagonal_lines = []
+            for x0, y0, x1, y1 in lines:
+                # Recompute angle to filter to diagonal lines only
+                dx = x1 - x0
+                dy = y1 - y0
+                if dx == 0 and dy == 0:
                     continue
-            if text.strip() and (x1 - x0) > 10 and (y1 - y0) > 5:
-                filtered_blocks.append({
-                    'rect': fitz.Rect(x0, y0, x1, y1),
-                    'text': text.strip(),
-                    'block_no': block_no
-                })
-
-        if len(filtered_blocks) >= min_blocks:
-            # Group nearby blocks into clusters
-            clusters = _cluster_blocks(filtered_blocks, max_distance=50.0)
-            for cluster in clusters:
-                if len(cluster) >= min_blocks:
-                    # union the rectangles
-                    union_rect = cluster[0]['rect']
-                    for blk in cluster[1:]:
-                        union_rect |= blk['rect']
-
-                    # count characters in cluster
-                    char_count = sum(len(blk['text']) for blk in cluster)
-
-                    # expand with margin, clip to page
-                    expanded = fitz.Rect(
-                        max(page_rect.x0, union_rect.x0 - margin),
-                        max(page_rect.y0, union_rect.y0 - margin),
-                        min(page_rect.x1, union_rect.x1 + margin),
-                        min(page_rect.y1, union_rect.y1 + margin),
-                    )
-                    area = expanded.width * expanded.height
-                    area_ratio = area / page_area if page_area else 0.0
-
-                    # apply filters
-                    if (
-                        area >= min_area and
-                        area_ratio >= min_area_ratio and
-                        char_count <= max_chars
-                    ):
-                        text_regions.append({
-                            'rect': expanded,
-                            'block_count': len(cluster),
-                            'area': area,
-                            'type': 'text_based',
-                            'char_count': char_count
-                        })
-
-            # also find isolated large blocks (e.g. figures)
-            text_regions.extend(
-                _find_isolated_regions(
-                    filtered_blocks,
-                    page_rect,
-                    margin,
-                    min_area,
-                    min_area_ratio=min_area_ratio
-                )
-            )
-
-    regions.extend(text_regions)
-
-    # New drawing-based detection
-    if include_drawing_elements:
-        drawing_elements = _detect_drawing_elements(page)
-        
-        # Count total drawing elements
-        total_drawing_elements = sum(len(elements) for elements in drawing_elements.values())
-        
-        if total_drawing_elements >= min_drawing_elements:
-            drawing_regions = _detect_regions_with_drawing_elements(
-                page,
-                drawing_elements,
-                margin=margin,
-                min_area=min_area,
-                min_elements=min_drawing_elements
-            )
-            regions.extend(drawing_regions)
-
-    return _remove_overlapping_regions(regions)
-
-
-def _cluster_blocks(blocks: List[Dict], max_distance: float = 50.0) -> List[List[Dict]]:
-    """
-    Cluster nearby text blocks that might belong to the same diagram.
-    
-    Args:
-        blocks: List of block dictionaries with 'rect' key
-        max_distance: Maximum distance between blocks to consider them in same cluster
-        
-    Returns:
-        List of clusters, where each cluster is a list of blocks
-    """
-    if not blocks:
-        return []
-    
-    clusters = []
-    used = set()
-    
-    for i, block in enumerate(blocks):
-        if i in used:
-            continue
+                angle = abs(math.degrees(math.atan2(dy, dx)))
+                # Skip horizontal and vertical lines (within tolerance)
+                if angle <= angle_tolerance or angle >= 180 - angle_tolerance:
+                    continue
+                if 90 - angle_tolerance <= angle <= 90 + angle_tolerance:
+                    continue
+                diagonal_lines.append((x0, y0, x1, y1))
             
-        cluster = [block]
-        used.add(i)
-        
-        # Find all blocks close to this one
-        for j, other_block in enumerate(blocks):
-            if j in used:
-                continue
+            if diagonal_lines:
+                # Find the main cluster of diagonal lines (exclude isolated lines in margins)
+                main_cluster_lines = _find_main_diagram_cluster(diagonal_lines, page.rect)
                 
-            # Calculate distance between block centers
-            center1 = (block['rect'].x0 + block['rect'].x1) / 2, (block['rect'].y0 + block['rect'].y1) / 2
-            center2 = (other_block['rect'].x0 + other_block['rect'].x1) / 2, (other_block['rect'].y0 + other_block['rect'].y1) / 2
+                if main_cluster_lines:
+                    xs = []
+                    ys = []
+                    for x0, y0, x1, y1 in main_cluster_lines:
+                        xs.extend([x0, x1])
+                        ys.extend([y0, y1])
+                    
+                    x0, x1 = min(xs), max(xs)
+                    y0, y1 = min(ys), max(ys)
+                    
+                    # Create initial bbox from diagonal lines
+                    bbox = fitz.Rect(x0, y0, x1, y1)
+                    
+                    # Apply very conservative bbox improvements
+                    original_bbox = bbox
+
+                    # Start with minimal inflation to avoid hitting page boundaries
+                    bbox = _inflate_box(bbox, page.rect, grow_pct=0.075, min_px=10)
+
+                    # Only add nearby text blocks if they're clearly diagram labels
+                    text_expanded_bbox = _union_nearby_text_blocks(page, bbox, halo=12)
+                    
+                    # Only accept text expansion if it's reasonable (max 30% growth)
+                    if (text_expanded_bbox.width <= original_bbox.width * 1.3 and 
+                        text_expanded_bbox.height <= original_bbox.height * 1.3):
+                        bbox = text_expanded_bbox
+                    
+                    # Final check: if bbox captures more than 85% of page width, use minimal expansion
+                    if bbox.width > page.rect.width * 0.85:
+                        # For very wide diagrams, use minimal padding to avoid full-page capture
+                        padding = 10
+                        bbox = fitz.Rect(
+                            max(0, original_bbox.x0 - padding),
+                            max(0, original_bbox.y0 - padding), 
+                            min(page.rect.width, original_bbox.x1 + padding),
+                            min(page.rect.height, original_bbox.y1 + padding)
+                        )
+                else:
+                    # Fallback to full page if no main cluster found
+                    bbox = page.rect
+            else:
+                # Fallback to full page if no diagonal lines found (rare)
+                bbox = page.rect
             
-            distance = ((center1[0] - center2[0]) ** 2 + (center1[1] - center2[1]) ** 2) ** 0.5
-            
-            if distance <= max_distance:
-                cluster.append(other_block)
-                used.add(j)
+            # Check if the detected region meets minimum area requirement
+            region_area = bbox.width * bbox.height
+            if region_area >= min_area:
+                region = DiagramRegion(page_number=page_number, bbox=bbox, diag_ratio=diag_ratio)
+                diagram_regions.append(region)
+            else:
+                print(f"Page {page_number} region too small ({region_area:.0f} < {min_area:.0f}), skipping")
+    
+    # Print detection summary
+    if not diagram_regions:
+        print("No diagrams detected.")
+        doc.close()
+        return diagrams
+    
+    print(f"Detected diagrams on {len(diagram_regions)} page(s).")
+    
+    # Second pass: extract images and create output format
+    for region in diagram_regions:
+        page = doc[region.page_number]
         
-        if len(cluster) >= 2:  # Only keep clusters with multiple blocks
-            clusters.append(cluster)
-    
-    return clusters
-
-
-
-def _remove_overlapping_regions(regions: List[Dict]) -> List[Dict]:
-    """
-    Remove overlapping regions, keeping the larger ones.
-    
-    Args:
-        regions: List of region dictionaries with 'rect' and 'area' keys
+        # Print region information
+        print(f"Page {region.page_number} | ratio={region.diag_ratio:.3f} | bbox={region.bbox}")
         
-    Returns:
-        Filtered list of non-overlapping regions
-    """
-    if len(regions) <= 1:
-        return regions
-    
-    # Sort by area (descending) to prioritize larger regions
-    sorted_regions = sorted(regions, key=lambda r: r['area'], reverse=True)
-    
-    filtered = []
-    
-    for region in sorted_regions:
-        overlaps = False
-        
-        for existing in filtered:
-            # Check if regions overlap significantly (>30% overlap)
-            intersection = region['rect'] & existing['rect']
-            if intersection:
-                overlap_area = intersection.width * intersection.height
-                smaller_area = min(region['area'], existing['area'])
-                
-                if overlap_area > 0.3 * smaller_area:
-                    overlaps = True
-                    break
-        
-        if not overlaps:
-            filtered.append(region)
-    
-    return filtered
-
-def extract_all_diagrams(
-    pdf_path: str,
-    zoom: float = 2.0,
-    margin: float = 5.0,
-    min_blocks: int = 3,
-    min_area: float = 1000.0,
-    y_range_full: Optional[Tuple[float, float]] = None,
-    include_full_page_scan: bool = False,  # changed default to False
-    *,
-    min_area_ratio: float = 0.01,
-    max_chars: int = 200,
-    include_drawing_elements: bool = True,
-    min_drawing_elements: int = 2
-) -> List[Dict]:
-    """
-    Extract all diagrams from a PDF file and return them as base64-encoded images.
-    Now includes detection of drawing elements (arrows, lines, curves).
-    """
-    pdf_file = Path(pdf_path)
-    if not pdf_file.is_file():
-        raise FileNotFoundError(f"PDF file not found: {pdf_path}")
-    doc = fitz.open(str(pdf_file))
-
-    all_diagrams = []
-    for page_num in range(len(doc)):
-        page = doc[page_num]
-        regions = detect_diagram_regions(
-            page,
-            min_blocks=min_blocks,
-            y_range=y_range_full,
-            margin=margin,
-            min_area=min_area,
-            min_area_ratio=min_area_ratio,
-            max_chars=max_chars,
-            include_drawing_elements=include_drawing_elements,
-            min_drawing_elements=min_drawing_elements
+        # Extract full page as base64-encoded image (excluding borders)
+        # Define border margins to exclude (typical page margins)
+        border_margin = 20  # pixels to exclude from edges
+        page_clip = fitz.Rect(
+            border_margin, 
+            border_margin, 
+            page.rect.width - border_margin, 
+            page.rect.height - border_margin
         )
-        for region in regions:
-            # Extract the rect safely
-            region_rect = region.get('rect')
-            if isinstance(region_rect, fitz.Rect):
-                diagram_data = _extract_region_as_base64(page, region_rect, zoom, page_num)
-                # Add metadata safely
-                area_val = region.get('area', 0)
-                if isinstance(area_val, (int, float)):
-                    diagram_data['area'] = area_val
-                
-                block_count_val = region.get('block_count', 0)
-                if isinstance(block_count_val, int):
-                    diagram_data['block_count'] = block_count_val
-                
-                type_val = region.get('type', 'diagram')
-                if isinstance(type_val, str):
-                    diagram_data['type'] = type_val
-                
-                # Add drawing-specific metadata if present
-                element_count = region.get('element_count')
-                if isinstance(element_count, int):
-                    diagram_data['element_count'] = element_count
-                    
-                element_types = region.get('element_types')
-                if element_types is not None:
-                    diagram_data['element_types'] = str(element_types)
-                    
-                total_drawing_length = region.get('total_drawing_length')
-                if isinstance(total_drawing_length, (int, float)):
-                    diagram_data['total_drawing_length'] = total_drawing_length
-                    
-                drawing_density = region.get('drawing_density')
-                if isinstance(drawing_density, (int, float)):
-                    diagram_data['drawing_density'] = drawing_density
-                    
-                all_diagrams.append(diagram_data)
+        
+        mat = fitz.Matrix(zoom, zoom)
+        pix = page.get_pixmap(matrix=mat, clip=page_clip)
+        
+        # Convert to PNG bytes
+        png_data = pix.tobytes("png")
+        
+        # Encode as base64
+        image_base64 = base64.b64encode(png_data).decode('utf-8')
+        
+        # Extract text only from the diagram bbox area
+        diagram_text = page.get_text("text", clip=region.bbox).strip()
+        
+        # Also get structured text blocks from diagram area for better formatting
+        diagram_blocks = page.get_text("blocks", clip=region.bbox)
+        structured_text = []
+        for block in diagram_blocks:
+            if len(block) >= 5:  # Ensure block has text content
+                text_content = block[4].strip()
+                if text_content:  # Only include non-empty blocks
+                    structured_text.append(text_content)
+        
+        # Join structured text with newlines for better readability
+        formatted_diagram_text = '\n'.join(structured_text) if structured_text else diagram_text
+        
+        # Create diagram dictionary with full page image and diagram text
+        diagram_data = {
+            'page': region.page_number,
+            'coordinates': (region.bbox.x0, region.bbox.y0, region.bbox.x1, region.bbox.y1),
+            'image_base64': image_base64,  # Full page image (excluding borders)
+            'width': pix.width,
+            'height': pix.height,
+            'diag_ratio': region.diag_ratio,
+            'type': 'drawing_based',
+            'area': region.bbox.width * region.bbox.height,
+            'diagram_text': formatted_diagram_text,  # Text from diagram bbox only
+        }
+        
+        diagrams.append(diagram_data)
+        
+        # Optionally save annotated page (only if requested)
+        if save_annotated:
+            try:
+                from PIL import Image, ImageDraw
 
-        # optionally fall back to full page
-        if include_full_page_scan and not regions:
-            full_page_data = _extract_region_as_base64(page, page.rect, zoom, page_num)
-            full_page_data['area'] = page.rect.width * page.rect.height
-            full_page_data['block_count'] = 0
-            full_page_data['type'] = 'full_page'
-            all_diagrams.append(full_page_data)
-
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                draw = ImageDraw.Draw(img)
+                # Convert PDF coordinates to image coordinates
+                rect = region.bbox
+                x_scale = pix.width / page.rect.width
+                y_scale = pix.height / page.rect.height
+                x0 = rect.x0 * x_scale
+                y0 = rect.y0 * y_scale
+                x1 = rect.x1 * x_scale
+                y1 = rect.y1 * y_scale
+                # Draw rectangle (red, thickness=3)
+                for offset in range(3):
+                    draw.rectangle(
+                        [(x0 - offset, y0 - offset), (x1 + offset, y1 + offset)], outline=(255, 0, 0)
+                    )
+                out_path = f"page{region.page_number}_annotated.png"
+                img.save(out_path)
+                print(f"Annotated page saved to {out_path}")
+            except ImportError:
+                # PIL not installed; skip annotation
+                print("PIL not available for saving annotated images")
+                pass
+    
     doc.close()
-    return all_diagrams
-
-
-def _find_isolated_regions(
-    blocks: List[Dict],
-    page_rect: fitz.Rect,
-    margin: float,
-    min_area: float,
-    *,
-    min_area_ratio: float = 0.01
-) -> List[Dict]:
-    """
-    Find isolated content regions that might be tables or figures.
-    """
-    regions = []
-    if not blocks:
-        return regions
-
-    avg_w = sum(b['rect'].width for b in blocks) / len(blocks)
-    avg_h = sum(b['rect'].height for b in blocks) / len(blocks)
-
-    for blk in blocks:
-        rect = blk['rect']
-        if rect.width > avg_w * 2 or rect.height > avg_h * 3:
-            expanded = fitz.Rect(
-                max(page_rect.x0, rect.x0 - margin),
-                max(page_rect.y0, rect.y0 - margin),
-                min(page_rect.x1, rect.x1 + margin),
-                min(page_rect.y1, rect.y1 + margin),
-            )
-            area = expanded.width * expanded.height
-            area_ratio = area / (page_rect.width * page_rect.height) if page_rect.width * page_rect.height else 0.0
-            if area >= min_area and area_ratio >= min_area_ratio:
-                regions.append({
-                    'rect': expanded,
-                    'block_count': 1,
-                    'area': area,
-                    'type': 'isolated'
-                })
-    return regions
-
-def _extract_region_as_base64(
-    page: fitz.Page, 
-    rect: fitz.Rect, 
-    zoom: float, 
-    page_num: int
-) -> Dict:
-    """
-    Extract a specific region from a page as a base64-encoded image.
-    
-    Args:
-        page: PyMuPDF page object
-        rect: Rectangle defining the region to extract
-        zoom: Scale factor for rendering
-        page_num: Page number (0-indexed)
-        
-    Returns:
-        Dictionary with image data and metadata
-    """
-    # Render the region
-    mat = fitz.Matrix(zoom, zoom)
-    pix = page.get_pixmap(matrix=mat, clip=rect)
-    
-    # Convert to PNG bytes
-    png_data = pix.tobytes("png")
-    
-    # Encode as base64
-    image_base64 = base64.b64encode(png_data).decode('utf-8')
-    
-    return {
-        'page': page_num,
-        'coordinates': (rect.x0, rect.y0, rect.x1, rect.y1),
-        'image_base64': image_base64,
-        'width': pix.width,
-        'height': pix.height
-    }
-
-
-def count_diagrams(pdf_path: str, **kwargs) -> int:
-    """
-    Count the total number of diagrams in a PDF file.
-    
-    Args:
-        pdf_path: Path to the PDF file
-        **kwargs: Additional arguments passed to extract_all_diagrams
-        
-    Returns:
-        Total number of detected diagrams
-    """
-    diagrams = extract_all_diagrams(pdf_path, **kwargs)
-    return len(diagrams)
-
-
-def save_diagrams_to_files(
-    pdf_path: str,
-    output_dir: Optional[str] = None,
-    **kwargs
-) -> List[str]:
-    """
-    Extract diagrams and save them as individual PNG files.
-    
-    Args:
-        pdf_path: Path to the PDF file
-        output_dir: Directory to save extracted images (default: same as PDF)
-        **kwargs: Additional arguments passed to extract_all_diagrams
-        
-    Returns:
-        List of saved file paths
-    """
-    if output_dir is None:
-        output_dir = str(Path(pdf_path).parent)
-    
-    output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
-    
-    diagrams = extract_all_diagrams(pdf_path, **kwargs)
-    saved_files = []
-    
-    pdf_name = Path(pdf_path).stem
-    
-    for i, diagram in enumerate(diagrams):
-        # Create filename with page and coordinates info
-        page_num = diagram.get('page', 0)
-        diagram_type = diagram.get('type', 'diagram')
-        filename = f"{pdf_name}_page{page_num}_diagram{i}_{diagram_type}.png"
-        file_path = output_path / filename
-        
-        # Decode base64 and save
-        image_b64 = diagram.get('image_base64', '')
-        if isinstance(image_b64, str):
-            image_data = base64.b64decode(image_b64)
-            file_path.write_bytes(image_data)
-        
-        saved_files.append(str(file_path))
-    
-    return saved_files
+    return diagrams
 
 
 def display_diagrams(
@@ -826,7 +673,7 @@ def display_diagrams(
             # Create title with metadata
             page_num = diagram.get('page', 'unknown')
             diagram_type = diagram.get('type', 'diagram')
-            title = f"Diagram {i+1}\nPage {page_num} ({diagram_type})"
+            title = f"Diagram {i+1}\nPage {page_num+1} ({diagram_type})"
             
             # Add drawing info if available
             if 'element_count' in diagram:
@@ -849,171 +696,76 @@ def display_diagrams(
     plt.show()
 
 
-def save_diagram_images_to_temp(diagrams: List[Dict]) -> List[str]:
-    """
-    Save diagram images to temporary files for display.
-    
-    Args:
-        diagrams: List of diagram dictionaries with base64 images
-        
-    Returns:
-        List of temporary file paths
-    """
-    import tempfile
-    temp_files = []
-    
-    for i, diagram in enumerate(diagrams):
-        image_b64 = diagram.get('image_base64', '')
-        if isinstance(image_b64, str) and image_b64:
-            try:
-                # Decode base64 to image data
-                image_data = base64.b64decode(image_b64)
-                
-                # Create temporary file
-                temp_file = tempfile.NamedTemporaryFile(
-                    suffix=f'_diagram_{i+1}.png', 
-                    delete=False
-                )
-                temp_file.write(image_data)
-                temp_file.close()
-                
-                temp_files.append(temp_file.name)
-                
-            except Exception as e:
-                print(f"Error saving diagram {i+1}: {e}")
-    
-    return temp_files
+def schema_analysis(pdf_path, save_annotated=False, display=False):  # pragma: no cover
+    """Demonstration of the diagram detector on the sample PDF.
 
-
-def display_diagrams_inline(diagrams: List[Dict]) -> None:
+    When executed as a script, this function runs the detector on
+    ``ampullary.pdf`` located in the current working directory and prints
+    information about detected diagrams.  For each detected diagram, the
+    function also renders the page and draws a red rectangle around the
+    detected region, saving the result as ``pageX_annotated.png`` in the
+    working directory.
     """
-    Display diagrams inline in Jupyter notebooks or save to files.
     
-    Args:
-        diagrams: List of diagram dictionaries with base64 images
-    """
-    if not diagrams:
-        print("No diagrams to display.")
-        return
+    # The detect_diagrams function now handles all the detection, printing, and extraction
+    diagrams = detect_diagrams(pdf_path, save_annotated=save_annotated)
     
-    try:
-        # Check if we're in a Jupyter environment
-        from IPython.display import Image as IPImage
-        from IPython.display import display
-        IN_JUPYTER = True
-    except ImportError:
-        IN_JUPYTER = False
-    
-    if IN_JUPYTER:
-        # Display inline in Jupyter
+    # Display summary of extracted diagrams
+    if diagrams:
+        print(f"\nExtracted {len(diagrams)} diagram(s) as base64-encoded images:")
         for i, diagram in enumerate(diagrams):
+            print(f"Diagram {i+1}:")
+            print(f"  📄 Page: {diagram.get('page', 'unknown')}")
+            print(f"  📐 Diagram bbox: {diagram.get('coordinates', 'unknown')}")
+            print(f"  📏 Full page image size: {diagram.get('width', 0)}x{diagram.get('height', 0)} pixels")
+            print(f"  🏷️  Type: {diagram.get('type', 'unknown')}")
+            print(f"  📊 Diagram area: {diagram.get('area', 0):.0f} square units")
+            print(f"  🎯 Diagonal ratio: {diagram.get('diag_ratio', 0):.3f}")
+            
+            # Base64 info (now full page)
             image_b64 = diagram.get('image_base64', '')
             if isinstance(image_b64, str) and image_b64:
-                print(f"Diagram {i+1} (Page {diagram.get('page', 'unknown')}, Type: {diagram.get('type', 'unknown')})")
-                display(IPImage(data=base64.b64decode(image_b64)))
-                print("-" * 50)
-    else:
-        # Fall back to saving temporary files and showing paths
-        print("Saving diagrams to temporary files for viewing...")
-        temp_files = save_diagram_images_to_temp(diagrams)
-        
-        for i, (diagram, temp_file) in enumerate(zip(diagrams, temp_files)):
-            print(f"Diagram {i+1}:")
-            print(f"  Page: {diagram.get('page', 'unknown')}")
-            print(f"  Type: {diagram.get('type', 'unknown')}")  
-            print(f"  Saved to: {temp_file}")
-            print(f"  You can view this image by opening: {temp_file}")
+                print(f"  💾 Full page base64 length: {len(image_b64)} characters")
+            
+            # Text extraction info
+            diagram_text = diagram.get('diagram_text', '')
+            if diagram_text:
+                text_lines = diagram_text.split('\n')
+                non_empty_lines = [line for line in text_lines if line.strip()]
+                print(f"  📝 Extracted text: {len(non_empty_lines)} lines from diagram bbox")
+                if non_empty_lines:
+                    # Show first few lines as preview
+                    preview_lines = non_empty_lines[:3]
+                    for j, line in enumerate(preview_lines):
+                        short_line = line[:50] + '...' if len(line) > 50 else line
+                        print(f"     Line {j+1}: {short_line}")
+                    if len(non_empty_lines) > 3:
+                        print(f"     ... and {len(non_empty_lines)-3} more lines")
+            else:
+                print(f"  📝 No text found in diagram bbox")
             print("-" * 50)
+        
+        # Display the diagrams visually
+        if display:
+            print("\nDisplaying diagrams visually...")
+            try:
+                display_diagrams(diagrams)
+            except Exception as e:
+                print(f"Could not display diagrams visually: {e}")
+        return diagrams
 
 
-def display_diagrams_summary(
-    diagrams: List[Dict],
-    show_images: bool = True
-) -> None:
-    """
-    Display a comprehensive summary of detected diagrams with optional images.
-    
-    Args:
-        diagrams: List of diagram dictionaries
-        show_images: Whether to display the actual images
-    """
-    if not diagrams:
-        print("No diagrams detected.")
-        return
-    
-    print(f"Found {len(diagrams)} diagram(s):")
-    print("=" * 60)
-    
-    for i, diagram in enumerate(diagrams):
-        print(f"\nDiagram {i+1}:")
-        print(f"  📄 Page: {diagram.get('page', 'unknown')}")
-        print(f"  📐 Coordinates: {diagram.get('coordinates', 'unknown')}")
-        print(f"  📏 Size: {diagram.get('width', 0)}x{diagram.get('height', 0)} pixels")
-        print(f"  🏷️  Type: {diagram.get('type', 'unknown')}")
-        
-        # Area and block info
-        area = diagram.get('area', 0)
-        if area > 0:
-            print(f"  📊 Area: {area:.0f} square units")
-        
-        block_count = diagram.get('block_count', 0)
-        if block_count > 0:
-            print(f"  📝 Text blocks: {block_count}")
-        
-        # Drawing-specific info
-        if 'element_count' in diagram:
-            print(f"  ✏️  Drawing elements: {diagram['element_count']}")
-        
-        if 'element_types' in diagram:
-            print(f"  🎨 Element types: {diagram['element_types']}")
-        
-        if 'total_drawing_length' in diagram:
-            print(f"  📏 Total drawing length: {diagram['total_drawing_length']:.1f}")
-        
-        if 'drawing_density' in diagram:
-            print(f"  🔍 Drawing density: {diagram['drawing_density']:.4f}")
-        
-        # Base64 info
-        image_b64 = diagram.get('image_base64', '')
-        if isinstance(image_b64, str) and image_b64:
-            print(f"  💾 Base64 length: {len(image_b64)} characters")
-        
-        print("-" * 50)
-    
-    if show_images:
-        print("\nDisplaying extracted diagrams...")
-        try:
-            display_diagrams(diagrams)
-        except Exception as e:
-            print(f"Matplotlib display failed ({e}). Trying alternative display...")
-            display_diagrams_inline(diagrams)
-
-
-# Example usage and testing
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     import dotenv
     dotenv.load_dotenv()
     import os
-    import sys
-    REPO_PATH = os.getenv("REPO_PATH")
     
-    # Try to import display libraries
-    try:
-        import matplotlib.image as mpimg
-        import matplotlib.pyplot as plt
-        import numpy as np
-        from PIL import Image
-        DISPLAY_AVAILABLE = True
-    except ImportError:
-        print("Warning: matplotlib and/or PIL not available. Images will not be displayed.")
-        DISPLAY_AVAILABLE = False
-    
-    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf"
-    diagrams = extract_all_diagrams(pdf_path)
+    REPO_PATH = os.getenv("REPO_PATH", "")
+    pdf_name = "bladder.pdf"
 
-    print(f"Extracted {len(diagrams)} diagrams from {pdf_path}")
+    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/{pdf_name}"
     
-    # Use the comprehensive display function
-    display_diagrams_summary(diagrams, show_images=True)
-        
     
+    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+
+    diagrams_info = schema_analysis(pdf_path, False)

@@ -12,8 +12,10 @@ dotenv.load_dotenv()
 REPO_PATH = os.getenv("REPO_PATH", os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(REPO_PATH)
 
-from pdf_diagram_extractor_v2 import schema_analysis
-from schema_to_text_prompts import (
+from lab.guideline_embeddings.schema_to_text.pdf_diagram_extractor import (
+    schema_analysis,
+)
+from lab.guideline_embeddings.schema_to_text.schema_to_text_prompts import (
     OUTPUT_JSON_SCHEMA_DIAGRAM_TEXT,
     SCHEMA_TO_TEXT_PROMPT,
 )
@@ -104,14 +106,17 @@ def convert_diagram_to_text(
                     print(f"🔄 Retry attempt {attempt}/{max_retries} after {retry_delay}s delay...")
                 time.sleep(retry_delay)
             
-            # Call the OpenAI API with JSON object format
+            # Call the OpenAI API with structured JSON schema
             response = openai.chat.completions.create(
                 model=model,
                 messages=messages,
                 temperature=temperature,
                 service_tier=service_tier,
                 max_completion_tokens=10_000,
-                response_format={"type": "json_object"}
+                response_format={
+                "type": "json_schema",
+                "json_schema": OUTPUT_JSON_SCHEMA_DIAGRAM_TEXT
+                } # type: ignore
             )
             
             raw_response = response.choices[0].message.content
