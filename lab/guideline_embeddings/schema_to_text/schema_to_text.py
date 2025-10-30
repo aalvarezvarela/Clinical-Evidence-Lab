@@ -13,6 +13,10 @@ REPO_PATH = os.getenv("REPO_PATH", os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(REPO_PATH)
 
 from pdf_diagram_extractor_v2 import schema_analysis
+from schema_to_text_prompts import (
+    OUTPUT_JSON_SCHEMA_DIAGRAM_TEXT,
+    SCHEMA_TO_TEXT_PROMPT,
+)
 
 
 def convert_diagram_to_text(
@@ -51,24 +55,7 @@ def convert_diagram_to_text(
         if diagram_text:
             print(f"🔹 Including extracted text: {diagram_text[:100]}...")
     
-    # Prepare the system prompt
-    system_prompt = """
-You are an expert medical writer and analyst. Your task is to read and interpret medical diagrams, flowcharts, and schemas, and rewrite them as coherent explanatory text that could appear in a medical textbook.
-
-Guidelines:
-- Focus on the **meaning and logic** conveyed by the diagram, not its visual layout or columns.
-- Express the relationships, sequences, and decision pathways in natural, fluent prose.
-- Summarize the medical reasoning, main concepts, and key actions or recommendations.
-- Ignore formatting details such as colors, shapes, or diagram structure.
-- Keep factual fidelity to the content visible; do not invent missing data.
-- Use concise paragraphs suitable for a textbook explanation.
-- Avoid listing or bullet points—write continuous text.
-- Do not provide medical advice; simply describe what the diagram communicates.
-
-You must respond with a valid JSON object in this exact format:
-{"diagram_text": "your coherent explanatory text here"}
-"""
-
+    # Prepare text context for the prompt
     if diagram_text:
         text_context = (
             f"The following text was extracted from the diagram area and may provide additional context: "
@@ -78,15 +65,20 @@ You must respond with a valid JSON object in this exact format:
     else:
         text_context = ""
 
-    # Prepare the user message with image and optional text context
+    # Create messages using the structured prompt
+    messages = SCHEMA_TO_TEXT_PROMPT.create_completion_messages_for_api_call(
+        text_context=text_context
+    )
+    
+    # Add the image to the user message content
+    # The user message is the second message (index 1)
+    user_message_content = messages[1]["content"]
+    
+    # Convert text content to list format and add image
     user_content = [
         {
             "type": "text",
-            "text": (
-                "Please convert this medical diagram into a coherent explanatory text that captures its meaning and logic, "
-                "as if writing a textbook passage. "
-                f"{text_context}"
-            )
+            "text": user_message_content
         },
         {
             "type": "image_url",
@@ -96,11 +88,9 @@ You must respond with a valid JSON object in this exact format:
             }
         }
     ]
-
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_content}
-    ]
+    
+    # Update the user message with combined content
+    messages[1]["content"] = user_content
 
     # Configure OpenAI API
     openai.api_key = os.getenv("OPENAI_API_KEY")
@@ -120,7 +110,7 @@ You must respond with a valid JSON object in this exact format:
                 messages=messages,
                 temperature=temperature,
                 service_tier=service_tier,
-                max_completion_tokens=5000,
+                max_completion_tokens=10_000,
                 response_format={"type": "json_object"}
             )
             
