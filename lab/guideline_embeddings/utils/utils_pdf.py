@@ -9,7 +9,7 @@ import torch
 from docling.document_converter import DocumentConverter
 from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
 from tqdm import tqdm
-from utils_preprocessing import (
+from lab.guideline_embeddings.utils.utils_preprocessing import (
     expand_abbreviations_excluding_parens,
     normalize_text_for_abbreviations,
 )

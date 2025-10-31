@@ -16,14 +16,16 @@ import dotenv
 import numpy as np
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
 from docling_core.types.doc.document import DoclingDocument
+from schema_to_text.schema_to_text import process_pdf_diagrams_to_text
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer
-from utils_pdf import (
+
+from lab.guideline_embeddings.utils.utils_pdf import (
     PreprocessingHybridChunker,
     pdf_to_markdown,
     pdf_to_markdown_per_page,
 )
-from utils_preprocessing import (
+from lab.guideline_embeddings.utils.utils_preprocessing import (
     expand_abbreviations_excluding_parens,
     extract_abbreviations,
     process_tables,
@@ -139,7 +141,8 @@ def pdf_to_embeddings(
     batch_size: int = 2,
     keep_table_captions: bool = False,
     insert_table_placeholder: bool = False,
-    merge_peers: bool = True
+    merge_peers: bool = True,
+    diagram_to_text:bool = True
 ) -> Dict[str, Any]:
     """
     Convert a PDF document to embeddings and save the results.
@@ -285,7 +288,62 @@ def pdf_to_embeddings(
         normalize=True,
     )
     
-    # 11) Package results
+    # 11) Process diagrams to text
+    diagram_texts = []
+    diagram_embeddings = np.empty((0, 0), dtype=np.float32)
+    diagram_page_numbers = []
+    diagram_metadata = []
+    
+    if diagram_to_text:
+        print("Processing diagrams to text...")
+        diagram_results = process_pdf_diagrams_to_text(str(pdf_path))
+        
+        if diagram_results:
+            print(f"✓ Processed {len(diagram_results)} diagrams")
+            
+            # Extract diagram texts and metadata
+            for diagram in diagram_results:
+                if diagram.get('schema_description') == 'not a diagram':
+                    continue
+                
+                if diagram.get('success', False) and diagram.get('schema_description'):
+                    # Expand abbreviations in diagram text
+                    diagram_text = diagram['schema_description']
+                    expanded_diagram_text = expand_abbreviations_excluding_parens(diagram_text, abbr_map)
+                    diagram_texts.append(expanded_diagram_text)
+                    
+                    # Store page number (convert to 0-based if needed)
+                    diagram_page_numbers.append(diagram['page'])
+                    
+                    # Store metadata (bbox, area, ratio, etc.)
+                    metadata = {
+                        'coordinates': diagram.get('coordinates', None),  # (x0, y0, x1, y1)
+                        'width': diagram.get('width', 0),
+                        'height': diagram.get('height', 0),
+                        'area': diagram.get('area', 0),
+                        'diag_ratio': diagram.get('diag_ratio', 0),
+                        'type': diagram.get('type', 'drawing_based'),
+                        'original_diagram_text': diagram.get('diagram_text', ''),  # OCR text from diagram region
+                    }
+                    diagram_metadata.append(metadata)
+            
+            # Compute diagram embeddings if we have texts
+            if diagram_texts:
+                print("Computing diagram embeddings...")
+                diagram_embeddings = encode_texts(
+                    model=embedder,
+                    texts=diagram_texts,
+                    batch_size=batch_size,
+                    normalize=True,
+                )
+                print(f"✓ Created {len(diagram_texts)} diagram embeddings")
+                
+                # Validate diagram data consistency
+                assert len(diagram_texts) == len(diagram_page_numbers) == len(diagram_metadata)
+        else:
+            print("⚠️ No diagrams found in PDF")
+    
+    # 12) Package results
     payload: Dict[str, Any] = {
         "pdf_name": Path(pdf_path).stem,
         "model_id": embed_model_id,
@@ -303,6 +361,12 @@ def pdf_to_embeddings(
             "original_texts": all_records_table_to_text,
             "page_numbers": table_page_num,                # list[int], page number for each table (0-based)
         },
+        "diagrams": {
+            "texts": diagram_texts,                    # list[str], converted diagram descriptions. Expanded to LLMs
+            "embeddings": diagram_embeddings,          # np.ndarray [n_diagrams, d]
+            "page_numbers": diagram_page_numbers,      # list[int], page number for each diagram (0-based)
+            "metadata": diagram_metadata,              # list[dict], metadata for each diagram (coordinates, area, etc.)
+        },
         "expanded_text": {
             "text": truncated_text,
             "embedding": expanded_embedding,       # shape [1, d]
@@ -314,7 +378,7 @@ def pdf_to_embeddings(
         
     embedding_dim = chunk_embeddings.shape[1] if chunk_embeddings.size else "n/a"
     print(f"✓ Saved embeddings to: {output_file}")
-    print(f"Summary: {len(chunks_to_embed)} chunks | {len(table_to_text)} tables | Embedding dim: {embedding_dim}")
+    print(f"Summary: {len(chunks_to_embed)} chunks | {len(table_to_text)} tables | {len(diagram_texts)} diagrams | Embedding dim: {embedding_dim}")
     
     return payload
 
@@ -337,19 +401,11 @@ def main(pdf_path: str, output_folder: Optional[str] = None):
 
 
 if __name__ == "__main__":
-    import sys
-    if len(sys.argv) == 3:
-        print("Usage: python pdf_to_embeddings.py <pdf_path> <output_folder>")
-        main(sys.argv[1], sys.argv[2])
-    else:
-        if REPO_PATH:
-            pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
-            # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
-            # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
-            pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf"
-            pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
-            output_path = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/'
-            main(pdf_path, output_path)
-        else:
-            print("Error: REPO_PATH environment variable not set. Please set it or provide command line arguments.")
-            print("Usage: python pdf_to_embeddings.py <pdf_path> <output_folder>")
+
+    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
+    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
+    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
+    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf"
+    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+    output_path = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/'
+    main(pdf_path, output_path)

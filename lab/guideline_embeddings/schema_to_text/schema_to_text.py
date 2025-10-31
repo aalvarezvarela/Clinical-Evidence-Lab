@@ -169,6 +169,30 @@ def convert_diagram_to_text(
     }
 
 
+def remove_base64_images(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Remove base64 image data from results to make the dictionary lighter.
+    
+    Args:
+        results: List of diagram conversion results with base64 images
+        
+    Returns:
+        List of results without base64 image data
+    """
+    lightened_results = []
+    
+    for result in results:
+        # Create a copy of the result dictionary
+        light_result = result.copy()
+        
+        # Remove the base64 image data if it exists
+        if 'image_base64' in light_result:
+            light_result.pop('image_base64')
+            
+        lightened_results.append(light_result)
+    
+    return lightened_results
+
 def process_pdf_diagrams_to_text(
     pdf_path: str,
     model: str = "gpt-5-nano",
@@ -235,33 +259,11 @@ def process_pdf_diagrams_to_text(
             print(f"✅ Successfully converted diagram {i+1}")
         else:
             print(f"❌ Failed to convert diagram {i+1}")
+
+    results = remove_base64_images(results)
     
     return results
 
-
-def remove_base64_images(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Remove base64 image data from results to make the dictionary lighter.
-    
-    Args:
-        results: List of diagram conversion results with base64 images
-        
-    Returns:
-        List of results without base64 image data
-    """
-    lightened_results = []
-    
-    for result in results:
-        # Create a copy of the result dictionary
-        light_result = result.copy()
-        
-        # Remove the base64 image data if it exists
-        if 'image_base64' in light_result:
-            light_result.pop('image_base64')
-            
-        lightened_results.append(light_result)
-    
-    return lightened_results
 
 
 def print_conversion_summary(results: List[Dict[str, Any]]) -> None:

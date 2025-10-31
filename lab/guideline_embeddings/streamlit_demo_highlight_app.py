@@ -27,7 +27,7 @@ CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try
 # Import from the correct module name (3_highlight_pdf_text.py)
 import importlib.util
 
-from lab.guideline_embeddings.guideline_evidence_checker import (
+from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
     evaluate_claim_with_guidelines,
 )
 from lab.utils.streamlit_utils import password_gate

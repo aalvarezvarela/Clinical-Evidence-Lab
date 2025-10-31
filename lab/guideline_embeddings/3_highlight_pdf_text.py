@@ -647,7 +647,7 @@ if __name__ == "__main__":
     
     # Advanced test with guideline evidence checker (uncomment to use)
     
-    from guideline_evidence_checker import evaluate_claim_with_guidelines
+    from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import evaluate_claim_with_guidelines
     test_claim = '''
 In resectable localized ampullary adenocarcinoma, the NCCN recommends proceeding to pancreatoduodenectomy performed at a high-volume tertiary center (≈15–20 pancreatic resections/year), with pathologic assessment aiming to retrieve at least 17 regional lymph nodes, and—if the patient is medically fit—starting adjuvant systemic therapy within 12 weeks after surgery.
     '''
