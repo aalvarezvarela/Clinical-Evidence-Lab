@@ -1,4 +1,5 @@
 import base64
+import glob
 import os
 import sys
 import tempfile
@@ -21,8 +22,10 @@ if not REPO_PATH:
 
 sys.path.append(REPO_PATH)
 
-CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/chroma_db"
 
+CHROMA_NAME = "diagrams"
+CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
+DEFAULT_PASSAGE_N = 12
 
 # Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
@@ -30,7 +33,6 @@ from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import
 )
 from lab.guideline_embeddings.highlight_pdf.highlight_pdf_text import (
     extract_texts_from_evaluation_result,
-    highlight_text_in_pdf,
     highlight_text_in_pdf_to_bytes,
 )
 from lab.utils.streamlit_utils import password_gate
@@ -38,8 +40,6 @@ from lab.utils.streamlit_utils import password_gate
 # Password protection - after imports are successful
 password_gate('Clinical Guideline Evidence Highlighter')
     
-
-
 # Page configuration
 st.set_page_config(
     page_title="Clinical Guideline Evidence Highlighter - Text & Diagrams",
@@ -50,14 +50,47 @@ st.set_page_config(
 st.title("🔬 Clinical Guideline Evidence Highlighter")
 st.markdown("Enter a clinical question or claim to find supporting evidence in guidelines and see highlighted PDF passages with text highlights and diagram annotations.")
 
-# Available PDF options
-PDF_OPTIONS = {
-    "Leishmaniasis (IDSA)": f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf",
-    "HER2 Breast Cancer (ASCO)": f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf",
-    "Ampullary Adenocarcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf",
-    "Thyroid Carcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf",
-    "Diabetes": f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf",
-}
+# Available PDF options - dynamically generated from folders
+def get_pdf_options():
+    """Generate PDF options dynamically from specified folders."""
+    import glob
+    
+    input_folders = [
+        f"{REPO_PATH}/data/clinical_guidelines/IDSA/",
+        f"{REPO_PATH}/data/clinical_guidelines/ASCO/", 
+        f"{REPO_PATH}/data/clinical_guidelines/NCCN/",
+        f"{REPO_PATH}/data/clinical_guidelines/Others/"
+    ]
+    
+    pdf_options = {}
+    
+    for folder in input_folders:
+        if os.path.exists(folder):
+            folder_name = os.path.basename(folder.rstrip('/'))
+            folder_pdfs = glob.glob(os.path.join(folder, "*.pdf"))
+            
+            for pdf_path in folder_pdfs:
+                pdf_filename = os.path.basename(pdf_path)
+                # Remove .pdf extension and capitalize words
+                pdf_name = pdf_filename.replace('.pdf', '')
+                
+                # Capitalize each word properly
+                display_name_parts = []
+                for word in pdf_name.replace('_', ' ').replace('-', ' ').split():
+                    # Capitalize first letter of each word
+                    capitalized_word = word.capitalize()
+                    display_name_parts.append(capitalized_word)
+                
+                display_name = ' '.join(display_name_parts)
+                
+                # Add folder name in parentheses
+                full_display_name = f"{display_name} ({folder_name})"
+                
+                pdf_options[full_display_name] = pdf_path
+    
+    return pdf_options
+
+PDF_OPTIONS = get_pdf_options()
 
 # Session state initialization
 if "evaluation_result" not in st.session_state:
@@ -70,7 +103,6 @@ if "prev_pdf_name" not in st.session_state:
     st.session_state.prev_pdf_name = None
 if "service_tier" not in st.session_state:
     st.session_state.service_tier = "flex"
-
 
 
 @st.cache_data
@@ -223,7 +255,7 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
     with st.expander("🔧 Debug Information"):
         st.json(result.get('raw_response', 'No raw response available'))
 
-def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
+def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10) -> Optional[Dict[str, Any]]:
     """Run the complete pipeline and return results."""
     try:
         # Step 1: Evaluate claim with guidelines
@@ -237,7 +269,7 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
             
             evaluation_result = evaluate_claim_with_guidelines(
                 user_input=user_input.strip(),
-                max_evidence_passages=4,
+                max_evidence_passages=max_evidence_passages,
                 print_evaluation=False,  # Don't print to console in streamlit
                 service_tier=st.session_state.service_tier,
                 pdf_name_filter=selected_pdf_name,
@@ -311,6 +343,28 @@ with col_input:
         help="Enter a clinical question or claim to evaluate against the selected guideline"
     )
     
+    # Analysis settings
+    st.subheader("⚙️ Analysis Settings")
+    
+    col_settings1, col_settings2 = st.columns(2)
+    
+    with col_settings1:
+        # Max evidence passages selection
+        max_evidence_passages = st.number_input(
+            "📋 Max Evidence Passages Send to LLM",
+            min_value=1,
+            max_value=20,
+            value=DEFAULT_PASSAGE_N,
+            step=1,
+            help="Number of top-ranked evidence passages that OpenAI will receive to evaluate whether your claim is supported or not. More passages = better context but higher cost and processing time."
+        )
+    
+    with col_settings2:
+        # Service tier from session state (set in left column)
+        st.write("**🔧 Service Tier:**")
+        st.write(f"`{st.session_state.service_tier}`")
+        st.caption("Change in PDF selection panel ←")
+    
     # Run button
     run_analysis = st.button("🚀 Run Analysis", type="primary", use_container_width=True)
     
@@ -322,7 +376,7 @@ with col_input:
             st.error("⚠️ Please select a PDF file")
         else:
             # Run the pipeline
-            result = run_pipeline(user_input.strip(), st.session_state.selected_pdf_path)
+            result = run_pipeline(user_input.strip(), st.session_state.selected_pdf_path, max_evidence_passages)
             if result:
                 st.session_state.evaluation_result = result
     

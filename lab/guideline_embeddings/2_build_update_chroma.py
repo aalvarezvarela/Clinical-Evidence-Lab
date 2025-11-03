@@ -214,7 +214,7 @@ if __name__ == "__main__":
     import dotenv
     dotenv.load_dotenv()
     REPO_PATH = os.getenv("REPO_PATH", "../../")
-    pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/"
+    # pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/"
     pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/"
     chroma_dir = f"{pkl_folder}/chroma_db/"
 
