@@ -11,9 +11,9 @@ dotenv.load_dotenv()
 REPO_PATH = os.getenv("REPO_PATH", os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(REPO_PATH)
 
-from query_rerankers import rerank_guidelines
+from query_chroma.query_rerankers import rerank_guidelines
 
-from prompts import GUIDELINE_EVIDENCE_CHECKER_PROMPT, OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT
+from utils.prompts import GUIDELINE_EVIDENCE_CHECKER_PROMPT, OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT
 from src.prompts.Prompt import Prompt
 
 

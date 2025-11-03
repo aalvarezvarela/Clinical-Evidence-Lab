@@ -36,6 +36,7 @@ PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 20
 TOP_K_tables = 7
 TOP_K_chunks = 30
+TOP_K_diagrams = 5        # Number of diagrams to retrieve
 USE_RERANKER = True       # Whether to use reranking
 SPLIT_SENTENCES = False   # Whether to split chunks into sentences for reranking
 RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"
@@ -54,7 +55,7 @@ RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"
 # ------------------------------------------------------------------------------
 
 
-SECTIONS = ("chunks", "tables", "expanded")
+SECTIONS = ("chunks", "tables", "expanded", "diagrams")
 
 
 def get_reranker_type_from_model(model_name: str) -> str:
@@ -77,11 +78,21 @@ def get_client(chroma_dir: str) -> Any:
 
 def get_collections(client: Any) -> Dict[str, Any]:
     """Retrieve or create the Chroma collections."""
-    return {
+    collections = {
         "chunks": client.get_or_create_collection(name="guidelines_chunks", metadata={"hnsw:space": "cosine"}),
         "tables": client.get_or_create_collection(name="guidelines_tables", metadata={"hnsw:space": "cosine"}),
         "expanded": client.get_or_create_collection(name="guidelines_expanded", metadata={"hnsw:space": "cosine"}),
     }
+    
+    # Try to add diagrams collection, but continue if it doesn't exist or fails
+    try:
+        collections["diagrams"] = client.get_or_create_collection(name="guidelines_diagrams", metadata={"hnsw:space": "cosine"})
+        print("🔹 Diagrams collection loaded successfully")
+    except Exception as e:
+        print(f"⚠️  Warning: Could not load diagrams collection: {e}")
+        collections["diagrams"] = None
+    
+    return collections
 
 def embed_query(embedder: SentenceTransformer, text: str) -> List[float]:
     """Encode a text query into an embedding."""
@@ -425,6 +436,18 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
             original_table = meta.get("original_table_text", None)
             if original_table:
                 print(f"    ORIGINAL TABLE: {original_table}")
+        
+        # Add diagram-specific information if it's a diagram
+        if section == "diagrams":
+            bbox = meta.get("bbox", None)
+            area = meta.get("area", None)
+            coordinates = meta.get("coordinates", None)
+            if bbox:
+                print(f"    DIAGRAM BBOX: {bbox}")
+            if area:
+                print(f"    DIAGRAM AREA: {area}")
+            if coordinates:
+                print(f"    DIAGRAM COORDINATES: {coordinates}")
         print("-" * 80)
 
 
@@ -460,7 +483,12 @@ def to_pos_text_category(
     for idx, item in enumerate(data):
         text = item.get("document", "")
         section = item.get("section") or item.get("metadata", {}).get("section", "")
-        category = "table" if section == "tables" else "main text chunk"
+        if section == "tables":
+            category = "table"
+        elif section == "diagrams":
+            category = "diagram"
+        else:
+            category = "main text chunk"
         metadata = item.get("metadata", {})
         page_number = metadata.get("page_number", None)
 
@@ -481,6 +509,12 @@ def to_pos_text_category(
             entry["original_table_text"] = metadata.get("original_table_text")
         else:
             entry["original_table_text"] = None
+            
+        # Add diagram-specific metadata if available
+        if section == "diagrams":
+            entry["diagram_bbox"] = metadata.get("bbox", None)
+            entry["diagram_area"] = metadata.get("area", None)
+            entry["diagram_coordinates"] = metadata.get("coordinates", None)
         out[pos_key] = entry
 
     return out
@@ -489,7 +523,7 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
          pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
          split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
          reranker_model: str = RERANKER_MODEL, print_results: bool = True,
-         chroma_dir: str = CHROMA_DIR):
+         chroma_dir: str = CHROMA_DIR, top_k_diagrams: int = TOP_K_diagrams):
     
     print(f"🔹 Loading Chroma from: {chroma_dir}")
     print(f"🔹 Model: {MODEL_ID}")
@@ -512,7 +546,7 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
 
     # For the new requirements: get top 10 chunks and top 10 tables specifically
    
-    print("🔹 Getting top 10 chunks and top 10 tables...")
+    print("🔹 Getting chunks, tables, and diagrams...")
     
     # Get chunks
     chunks_res = search_one_section(cols["chunks"], q_emb, k=TOP_K_chunks, pdf_name_filter=pdf_name_filter)
@@ -522,10 +556,23 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     tables_res = search_one_section(cols["tables"], q_emb, k=TOP_K_tables, pdf_name_filter=pdf_name_filter)
     tables_hits = flatten_result("tables", tables_res)
     
-    # Combine all hits
-    all_hits = chunks_hits + tables_hits
+    # Get diagrams with error handling
+    diagrams_hits = []
+    if cols["diagrams"] is not None:
+        try:
+            diagrams_res = search_one_section(cols["diagrams"], q_emb, k=top_k_diagrams, pdf_name_filter=pdf_name_filter)
+            diagrams_hits = flatten_result("diagrams", diagrams_res)
+            print(f"🔹 Successfully retrieved diagrams: {len(diagrams_hits)} found")
+        except Exception as e:
+            print(f"⚠️  Warning: Error querying diagrams collection: {e}")
+            diagrams_hits = []
+    else:
+        print("⚠️  Diagrams collection not available, skipping diagram search")
     
-    print(f"🔹 Retrieved {len(chunks_hits)} chunks and {len(tables_hits)} tables")
+    # Combine all hits
+    all_hits = chunks_hits + tables_hits + diagrams_hits
+    
+    print(f"🔹 Retrieved {len(chunks_hits)} chunks, {len(tables_hits)} tables, and {len(diagrams_hits)} diagrams")
     
     # Rerank using selected model
     reranked_results = rerank_with_model(query, all_hits, split_sentences, reranker_device, reranker_type, reranker_model)

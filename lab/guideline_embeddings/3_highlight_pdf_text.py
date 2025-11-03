@@ -630,7 +630,7 @@ if __name__ == "__main__":
     
     dotenv.load_dotenv()
     REPO_PATH = os.getenv("REPO_PATH")
-    
+    sys.path.append(REPO_PATH)
    
     # Set these variables to configure the highlighting
     input_pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf" 
@@ -654,7 +654,11 @@ In resectable localized ampullary adenocarcinoma, the NCCN recommends proceeding
     # test_claim = "What is the recommended dosage regimen of liposomal amphotericin B (AmBisome) for the treatment of cutaneous leishmaniasis according to clinical guidelines?"
     print("🧪 Testing Guideline Evidence Checker...")
     
-    CHROMA_NAME = 'NCCN'
+    test_claim = """
+    workup to establish the histology and stage before planning management. The initial imaging step is a pancreatic protocol CT scan of the abdomen and pelvis to evaluate the local anatomy and potential spread. Following imaging, endoscopic evaluation is performed with esophagogastroduodenoscopy (EGD) using a side-viewing scope, with biopsy taken from visualized lesions; endoscopic ultrasound (EUS) may be performed in conjunction with biopsy as indicated. If colonoscopy has not been performed previously according to established guidelines, it is recommended as part of the evaluation. Based on the biopsy and histopathology, the diagnostic pathway divides into two main paths: if the lesion is benign or there is high-grade dysplasia, the finding is categorized as an ampullary adenoma (AMP-2). If biopsy confirms invasive adenocarcinoma
+    """
+    
+    CHROMA_NAME = 'diagrams'
 
     chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
     # Evaluate the claim
