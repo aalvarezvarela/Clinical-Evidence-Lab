@@ -490,6 +490,7 @@ def to_pos_text_category(
             category = "main text chunk"
         metadata = item.get("metadata", {})
         page_number = metadata.get("page_number", None)
+        pdf_name = metadata.get("pdf_name", None)
 
         pos_key = int(metadata.get("position")) if key_mode == "pdf_position" else idx
 
@@ -498,7 +499,8 @@ def to_pos_text_category(
             "text": text, 
             "category": category, 
             "original_text": None,
-            "page_number": page_number if page_number is not None else None  # Convert to 1-based for display
+            "page_number": page_number if page_number is not None else None,  # Convert to 1-based for display
+            "pdf_name": pdf_name
         }
         
         if category == "main text chunk":

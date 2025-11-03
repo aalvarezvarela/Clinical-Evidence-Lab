@@ -8,8 +8,14 @@ import openai
 
 dotenv.load_dotenv()
 
-REPO_PATH = os.getenv("REPO_PATH", os.path.dirname(os.path.abspath(__file__)))
+# Set up paths before imports
+REPO_PATH = os.getenv("REPO_PATH", "/home/panchojasen/Projects/Watson-Holmes-Lab")
 sys.path.append(REPO_PATH)
+
+# Add the parent directory (guideline_embeddings) to path for local imports
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
+sys.path.append(parent_dir)
 
 from query_chroma.query_rerankers import rerank_guidelines
 from utils.prompts import (
@@ -25,7 +31,7 @@ def format_evidence_passages(ranked_passages: Dict[int, Dict[str, str]], max_pas
     Format the ranked passages from query_rerankers.py output for the LLM.
     
     Args:
-        ranked_passages: Dictionary with integer keys and values containing "text" and "category"
+        ranked_passages: Dictionary with integer keys and values containing "text", "category", and "pdf_name"
         max_passages: Maximum number of passages to include
         
     Returns:
@@ -39,9 +45,18 @@ def format_evidence_passages(ranked_passages: Dict[int, Dict[str, str]], max_pas
     for passage_id, passage_data in sorted_passages:
         text = passage_data.get("text", "")
         category = passage_data.get("category", "unknown")
+        pdf_name = passage_data.get("pdf_name", "unknown")
+        page_number = passage_data.get("page_number", None)
         
         if text.strip():  # Only include non-empty passages
-            lines.append(f"[ID: {passage_id}] ({category.upper()})")
+            # Create header with PDF name, category, and optionally page number
+            header_parts = [f"ID: {passage_id}", category.upper(), f"PDF: {pdf_name}"]
+            if page_number is not None:
+                # Ensure page_number is an integer for arithmetic
+                page_num = int(page_number) if isinstance(page_number, str) else page_number
+                header_parts.append(f"Page: {page_num + 1}")  # Convert to 1-based page numbering
+            
+            lines.append(f"[{' | '.join(header_parts)}]")
             lines.append(f"{text.strip()}")
             lines.append("")  # Add blank line for readability
     
@@ -287,13 +302,14 @@ if __name__ == "__main__":
     test_claim = "What is the recommended dosage regimen of liposomal amphotericin B (AmBisome) for the treatment of cutaneous leishmaniasis according to clinical guidelines?"
     print("🧪 Testing Guideline Evidence Checker...")
     
-    CHROMA_NAME = 'NCCN'
+    CHROMA_NAME = 'diagrams'
 
     chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
 
     # Evaluate the claim
     result = evaluate_claim_with_guidelines(
         user_input=test_claim.strip(),
+        chroma_dir=chroma_dir,
         max_evidence_passages=8,
         print_evaluation=True
     )
