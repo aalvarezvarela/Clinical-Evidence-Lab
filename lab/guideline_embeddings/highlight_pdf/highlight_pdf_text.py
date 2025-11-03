@@ -300,11 +300,65 @@ def highlight_text_in_pdf(
     # Track which texts have been found across all pages
     texts_found = set()
     
+    # PHASE 0: Handle diagram highlighting first (before text matching)
+    print("Phase 0: Processing diagram annotations...")
+    diagram_passages = [p for p in texts_to_highlight if p.get('category') == 'diagram']
+    
+    for passage in diagram_passages:
+        page_number = passage.get('page_number')
+        diagram_coordinates = passage.get('diagram_coordinates')
+        
+        if page_number is not None and diagram_coordinates:
+            try:
+                # Parse coordinates - they can be in various formats
+                if isinstance(diagram_coordinates, str):
+                    # Remove parentheses and split by comma
+                    coords_str = diagram_coordinates.strip('()')
+                    coords = [float(x.strip()) for x in coords_str.split(',')]
+                elif isinstance(diagram_coordinates, (list, tuple)):
+                    coords = [float(x) for x in diagram_coordinates]
+                else:
+                    print(f"⚠️ Warning: Invalid diagram coordinates format: {diagram_coordinates}")
+                    continue
+                
+                if len(coords) >= 4:
+                    x0, y0, x1, y1 = coords[:4]
+                    
+                    # Get the page
+                    if page_number < len(doc):
+                        page = doc[page_number]
+                        
+                        # Create rectangle annotation for diagram
+                        rect = fitz.Rect(x0, y0, x1, y1)
+                        
+                        # Add rectangle annotation
+                        annot = page.add_rect_annot(rect)
+                        annot.set_colors(stroke=(1, 0, 0))  # red border for diagrams
+                        annot.set_border(width=2)  # Make border more visible
+                        annot.update()
+                        
+                        total_annots += 1
+                        print(f"Added diagram annotation on page {page_number + 1} at coordinates ({x0}, {y0}, {x1}, {y1})")
+                        
+                        # Mark this passage as processed
+                        if passage.get('text'):
+                            texts_found.add(passage['text'])
+                    else:
+                        print(f"⚠️ Warning: Page number {page_number} out of range for document with {len(doc)} pages")
+                        
+            except (ValueError, IndexError) as e:
+                print(f"⚠️ Warning: Could not parse diagram coordinates '{diagram_coordinates}': {e}")
+                continue
+    
     # PHASE 1: Normal matching across all pages
     print("Phase 1: Normal pattern matching across all pages...")
     for passage in texts_to_highlight:
         raw_text = passage['text']
         page_number = passage.get('page_number', None)
+        
+        # Skip diagram passages - they're already handled in Phase 0
+        if passage.get('category') == 'diagram':
+            continue
 
         if not raw_text or raw_text in texts_found or len(raw_text.strip()) < character_limit:
             continue
@@ -345,6 +399,10 @@ def highlight_text_in_pdf(
     # PHASE 2: Fuzzy matching for unmatched texts
     unmatched_passages = []
     for passage in texts_to_highlight:
+        # Skip diagram passages - they're already handled in Phase 0
+        if passage.get('category') == 'diagram':
+            continue
+            
         if passage['text'] and passage['text'] not in texts_found and len(passage['text'].strip()) >= character_limit:
             unmatched_passages.append(passage)
     
@@ -500,10 +558,58 @@ def highlight_text_in_pdf_to_bytes(
     # Track which texts have been found across all pages
     texts_found = set()
     
+    # PHASE 0: Handle diagram highlighting first (before text matching)
+    diagram_passages = [p for p in texts_to_highlight if p.get('category') == 'diagram']
+    
+    for passage in diagram_passages:
+        page_number = passage.get('page_number')
+        diagram_coordinates = passage.get('diagram_coordinates')
+        
+        if page_number is not None and diagram_coordinates:
+            try:
+                # Parse coordinates - they can be in various formats  
+                if isinstance(diagram_coordinates, str):
+                    # Remove parentheses and split by comma
+                    coords_str = diagram_coordinates.strip('()')
+                    coords = [float(x.strip()) for x in coords_str.split(',')]
+                elif isinstance(diagram_coordinates, (list, tuple)):
+                    coords = [float(x) for x in diagram_coordinates]
+                else:
+                    continue
+                
+                if len(coords) >= 4:
+                    x0, y0, x1, y1 = coords[:4]
+                    
+                    # Get the page
+                    if page_number < len(doc):
+                        page = doc[page_number]
+                        
+                        # Create rectangle annotation for diagram
+                        rect = fitz.Rect(x0, y0, x1, y1)
+                        
+                        # Add rectangle annotation
+                        annot = page.add_rect_annot(rect)
+                        annot.set_colors(stroke=(1, 0, 0))  # red border for diagrams
+                        annot.set_border(width=2)  # Make border more visible
+                        annot.update()
+                        
+                        total_annots += 1
+                        
+                        # Mark this passage as processed
+                        if passage.get('text'):
+                            texts_found.add(passage['text'])
+                        
+            except (ValueError, IndexError):
+                continue
+    
     # PHASE 1: Normal matching across all pages
     for passage in texts_to_highlight:
         raw_text = passage['text']
         page_number = passage.get('page_number', None)
+        
+        # Skip diagram passages - they're already handled in Phase 0
+        if passage.get('category') == 'diagram':
+            continue
 
         if not raw_text or raw_text in texts_found or len(raw_text.strip()) < character_limit:
             continue
@@ -544,6 +650,10 @@ def highlight_text_in_pdf_to_bytes(
     # PHASE 2: Fuzzy matching for unmatched texts (simplified for binary version)
     unmatched_passages = []
     for passage in texts_to_highlight:
+        # Skip diagram passages - they're already handled in Phase 0
+        if passage.get('category') == 'diagram':
+            continue
+            
         if passage['text'] and passage['text'] not in texts_found and len(passage['text'].strip()) >= character_limit:
             unmatched_passages.append(passage)
     
@@ -617,16 +727,25 @@ def extract_texts_from_evaluation_result(result: dict) -> List[dict]:
                 table_passage['page_number'] = passage['page_number']
                 texts_to_highlight.append(table_passage)
 
-        if passage['category'] == 'main text chunk':
+        elif passage['category'] == 'main text chunk':
             individual_passage['text'] = passage['original_text']
+            texts_to_highlight.append(individual_passage)
+            
+        elif passage['category'] == 'diagram':
+            # For diagrams, include the coordinate information instead of text
+            individual_passage['text'] = passage.get('text', '')  # This is the diagram description
+            individual_passage['diagram_coordinates'] = passage.get('diagram_coordinates')
+            individual_passage['diagram_bbox'] = passage.get('diagram_bbox') 
+            individual_passage['diagram_area'] = passage.get('diagram_area')
             texts_to_highlight.append(individual_passage)
     
     return texts_to_highlight
 
 if __name__ == "__main__":
-    import dotenv
     import os
     import sys
+
+    import dotenv
     
     dotenv.load_dotenv()
     REPO_PATH = os.getenv("REPO_PATH")
@@ -647,7 +766,9 @@ if __name__ == "__main__":
     
     # Advanced test with guideline evidence checker (uncomment to use)
     
-    from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import evaluate_claim_with_guidelines
+    from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
+        evaluate_claim_with_guidelines,
+    )
     test_claim = '''
 In resectable localized ampullary adenocarcinoma, the NCCN recommends proceeding to pancreatoduodenectomy performed at a high-volume tertiary center (≈15–20 pancreatic resections/year), with pathologic assessment aiming to retrieve at least 17 regional lymph nodes, and—if the patient is medically fit—starting adjuvant systemic therapy within 12 weeks after surgery.
     '''
@@ -666,7 +787,7 @@ In resectable localized ampullary adenocarcinoma, the NCCN recommends proceeding
         user_input=test_claim.strip(),
         pdf_name_filter=name_pdf,
         chroma_dir=chroma_dir,
-        max_evidence_passages=15,
+        max_evidence_passages=5,
         print_evaluation=True,
         service_tier='flex'
     )

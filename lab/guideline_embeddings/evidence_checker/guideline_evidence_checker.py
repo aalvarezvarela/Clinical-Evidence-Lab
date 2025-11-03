@@ -172,9 +172,6 @@ def evaluate_claim_with_guidelines(
         evidence_passages=evidence_text
     )
     
-    # Configure service tier for different models
-    # service_tier = "flex" if model.lower().startswith("gpt-5") else "default"
-
     try:       
         # Call the OpenAI API
         response = openai.chat.completions.create(

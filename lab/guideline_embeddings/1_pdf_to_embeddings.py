@@ -9,6 +9,7 @@ using a specified embedding model.
 import os
 import pickle
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,7 +23,6 @@ from transformers import AutoTokenizer
 
 from lab.guideline_embeddings.utils.utils_pdf import (
     PreprocessingHybridChunker,
-    pdf_to_markdown,
     pdf_to_markdown_per_page,
 )
 from lab.guideline_embeddings.utils.utils_preprocessing import (
@@ -131,57 +131,35 @@ def encode_texts(
     return emb
 
 
-
-def pdf_to_embeddings(
-    pdf_path: str | Path,
-    output_folder: str | Path,
-    embed_model_id: str = "Qwen/Qwen3-Embedding-0.6B",
-    max_tokens: int = 600,
-    max_tokens_expanded: int = 10000,
-    batch_size: int = 2,
-    keep_table_captions: bool = False,
-    insert_table_placeholder: bool = False,
-    merge_peers: bool = True,
-    diagram_to_text:bool = True
+def process_docling_to_embeddings(
+    pdf_path: Path,
+    embed_model_id: str,
+    max_tokens: int,
+    max_tokens_expanded: int,
+    batch_size: int,
+    keep_table_captions: bool,
+    insert_table_placeholder: bool,
+    merge_peers: bool
 ) -> Dict[str, Any]:
     """
-    Convert a PDF document to embeddings and save the results.
-    
-    Args:
-        pdf_path (str): Path to the input PDF file
-        output_path (str): Path where to save the embeddings (.pkl file)
-        embed_model_id (str): HuggingFace model ID for embeddings
-        max_tokens (int): Maximum tokens per chunk
-        max_tokens_expanded (int): Maximum tokens for expanded text embedding
-        batch_size (int): Batch size for embedding computation
-        keep_table_captions (bool): Whether to keep table captions in processing
-        insert_table_placeholder (bool): Whether to insert table placeholders
-        merge_peers (bool): Whether to merge undersized sibling chunks
-        
-    Returns:
-        Dict[str, Any]: The payload dictionary that was saved
+    Process PDF through docling pipeline to create text and table embeddings.
+    This function runs in parallel with diagram processing.
     """
-    pdf_path = Path(pdf_path)
-    output_folder = Path(output_folder)
-    output_folder.mkdir(parents=True, exist_ok=True)
-    output_file = output_folder / f"{pdf_path.stem}.pkl"
-
-    print(f"Processing PDF: {pdf_path}")
-
+    print("🔄 Starting docling processing...")
+    
+    # 1) Convert PDF to markdown per page
     docs, text_per_page = pdf_to_markdown_per_page(pdf_path)
     print("✓ PDF converted to markdown")
     
     total_md_text = "\n\n".join(text_per_page[i] for i in range(len(text_per_page)))
-    # 2) Extract abbreviations
+    
+    # 2) Extract and expand abbreviations
     abbr_map = extract_abbreviations(total_md_text)
     print(f"✓ Found {len(abbr_map)} abbreviations")
-    
-    # 3) Expand abbreviations
     expanded_text = expand_abbreviations_excluding_parens(total_md_text, abbr_map)
     print("✓ Abbreviations expanded")
     
-
-    # 5) Set up tokenizer and chunker (cached for reuse)
+    # 3) Set up tokenizer and chunker
     hf_tok = HuggingFaceTokenizer(
         tokenizer=AutoTokenizer.from_pretrained(embed_model_id),
         max_tokens=max_tokens,
@@ -193,7 +171,7 @@ def pdf_to_embeddings(
         abbr_map=abbr_map
     )
     
-    # 6) Chunk each page individually and track page numbers
+    # 4) Process chunks
     chunks_to_embed = []
     original_texts = []
     chunk_page_numbers = []
@@ -202,22 +180,17 @@ def pdf_to_embeddings(
     
     for page_num in docs:
         print(f"  Chunking page {page_num + 1}...")
-        
-        # Create a page-filtered document
         page_doc = docs[page_num]
-        
-        # Chunk this page's document
-      
         page_chunks_iter = chunker.chunk(dl_doc=page_doc)
         page_chunks = list(page_chunks_iter)
         
-        # Process chunks from this page
         for chunk in page_chunks:
-            ctx_text = chunker.contextualize(chunk=chunk)  # enriched with headings/captions
+            ctx_text = chunker.contextualize(chunk=chunk)
             chunks_to_embed.append(ctx_text)
-            original_texts.append(chunk.text)  # keep track of original text
-            chunk_page_numbers.append(page_num)  # track which page this chunk came from
-                
+            original_texts.append(chunk.text)
+            chunk_page_numbers.append(page_num)
+    
+    # 5) Process tables
     table_to_text = []
     all_records_table_to_text = []
     table_page_num = []
@@ -235,15 +208,13 @@ def pdf_to_embeddings(
         table_to_text.extend(table_to_text_page)
         all_records_table_to_text.extend(all_records_table_to_text_page)
         table_page_num.extend([page_number]*len(table_to_text_page))
-
+    
     print(f"✓ Created {len(chunks_to_embed)} chunks from {len(text_per_page)} pages")
-    assert len(chunks_to_embed) == len(original_texts) == len(chunk_page_numbers)
-    assert len(table_to_text) == len(table_page_num) == len(all_records_table_to_text)
-    # 7) Load embedding model
+    
+    # 6) Load embedding model and compute embeddings
     print(f"Loading embedding model: {embed_model_id}")
     embedder = load_embedder(embed_model_id)
     
-    # 8) Create chunk embeddings
     print("Computing chunk embeddings...")
     chunk_embeddings = encode_texts(
         model=embedder,
@@ -252,11 +223,8 @@ def pdf_to_embeddings(
         normalize=True,
     )
     
-    # 9) Create table embeddings
     print("Computing table embeddings...")
-    #expand abbreviations of table texts 
     table_to_text_exp = [expand_abbreviations_excluding_parens(t, abbr_map) for t in table_to_text]
-    
     table_embeddings = encode_texts(
         model=embedder,
         texts=table_to_text_exp,
@@ -264,11 +232,10 @@ def pdf_to_embeddings(
         normalize=True,
     )
     
-    # 10) Create expanded text embedding
+    # 7) Create expanded text embedding
     print("Computing expanded text embedding...")
     tokenizer = AutoTokenizer.from_pretrained(embed_model_id)
     
-    # Tokenize and truncate expanded_text
     tokens = tokenizer(
         expanded_text,
         truncation=True,
@@ -277,10 +244,7 @@ def pdf_to_embeddings(
         return_attention_mask=False,
     )
     
-    # Decode back to text (only the first max_tokens_expanded tokens)
     truncated_text = tokenizer.decode(tokens["input_ids"], skip_special_tokens=True)
-    
-    # Compute embedding
     expanded_embedding = encode_texts(
         model=embedder,
         texts=[truncated_text],
@@ -288,102 +252,218 @@ def pdf_to_embeddings(
         normalize=True,
     )
     
-    # 11) Process diagrams to text
+    print("✓ Docling processing completed")
+    
+    return {
+        'embedder': embedder,
+        'abbr_map': abbr_map,
+        'chunks': {
+            'original_texts': original_texts,
+            'texts': chunks_to_embed,
+            'embeddings': chunk_embeddings,
+            'page_numbers': chunk_page_numbers,
+        },
+        'tables': {
+            'texts': table_to_text_exp,
+            'embeddings': table_embeddings,
+            'original_texts': all_records_table_to_text,
+            'page_numbers': table_page_num,
+        },
+        'expanded_text': {
+            'text': truncated_text,
+            'embedding': expanded_embedding,
+        }
+    }
+
+
+def process_diagrams_to_text(pdf_path: Path) -> Dict[str, Any]:
+    """
+    Process PDF diagrams to text descriptions.
+    This function runs in parallel with docling processing.
+    """
+    print("🔄 Starting diagram processing...")
+    
     diagram_texts = []
-    diagram_embeddings = np.empty((0, 0), dtype=np.float32)
     diagram_page_numbers = []
     diagram_metadata = []
     
-    if diagram_to_text:
-        print("Processing diagrams to text...")
-        diagram_results = process_pdf_diagrams_to_text(str(pdf_path))
-        
-        if diagram_results:
-            print(f"✓ Processed {len(diagram_results)} diagrams")
-            
-            # Extract diagram texts and metadata
-            for diagram in diagram_results:
-                if diagram.get('schema_description') == 'not a diagram':
-                    continue
-                
-                if diagram.get('success', False) and diagram.get('schema_description'):
-                    # Expand abbreviations in diagram text
-                    diagram_text = diagram['schema_description']
-                    expanded_diagram_text = expand_abbreviations_excluding_parens(diagram_text, abbr_map)
-                    diagram_texts.append(expanded_diagram_text)
-                    
-                    # Store page number (convert to 0-based if needed)
-                    diagram_page_numbers.append(diagram['page'])
-                    
-                    # Store metadata (bbox, area, ratio, etc.)
-                    metadata = {
-                        'coordinates': diagram.get('coordinates', None),  # (x0, y0, x1, y1)
-                        'width': diagram.get('width', 0),
-                        'height': diagram.get('height', 0),
-                        'area': diagram.get('area', 0),
-                        'diag_ratio': diagram.get('diag_ratio', 0),
-                        'type': diagram.get('type', 'drawing_based'),
-                        'original_diagram_text': diagram.get('diagram_text', ''),  # OCR text from diagram region
-                    }
-                    diagram_metadata.append(metadata)
-            
-            # Compute diagram embeddings if we have texts
-            if diagram_texts:
-                print("Computing diagram embeddings...")
-                diagram_embeddings = encode_texts(
-                    model=embedder,
-                    texts=diagram_texts,
-                    batch_size=batch_size,
-                    normalize=True,
-                )
-                print(f"✓ Created {len(diagram_texts)} diagram embeddings")
-                
-                # Validate diagram data consistency
-                assert len(diagram_texts) == len(diagram_page_numbers) == len(diagram_metadata)
-        else:
-            print("⚠️ No diagrams found in PDF")
+    diagram_results = process_pdf_diagrams_to_text(str(pdf_path))
     
-    # 12) Package results
+    if diagram_results:
+        print(f"✓ Processed {len(diagram_results)} diagrams")
+        
+        for diagram in diagram_results:
+            if diagram.get('schema_description') == 'not a diagram':
+                continue
+            
+            if diagram.get('success', False) and diagram.get('schema_description'):
+                diagram_text = diagram['schema_description']
+                diagram_texts.append(diagram_text)
+                
+                # Store page number (convert to 0-based if needed)
+                diagram_page_numbers.append(diagram['page'])
+                
+                # Store metadata (bbox, area, ratio, etc.)
+                metadata = {
+                    'coordinates': diagram.get('coordinates', None),
+                    'width': diagram.get('width', 0),
+                    'height': diagram.get('height', 0),
+                    'area': diagram.get('area', 0),
+                    'diag_ratio': diagram.get('diag_ratio', 0),
+                    'type': diagram.get('type', 'drawing_based'),
+                    'original_diagram_text': diagram.get('diagram_text', ''),
+                }
+                diagram_metadata.append(metadata)
+    else:
+        print("⚠️ No diagrams found in PDF")
+    
+    print("✓ Diagram processing completed")
+    
+    return {
+        'diagram_texts': diagram_texts,
+        'diagram_page_numbers': diagram_page_numbers,
+        'diagram_metadata': diagram_metadata,
+    }
+
+
+
+def pdf_to_embeddings(
+    pdf_path: str | Path,
+    output_folder: str | Path,
+    embed_model_id: str = "Qwen/Qwen3-Embedding-0.6B",
+    max_tokens: int = 600,
+    max_tokens_expanded: int = 10000,
+    batch_size: int = 2,
+    keep_table_captions: bool = False,
+    insert_table_placeholder: bool = False,
+    merge_peers: bool = True,
+    diagram_to_text: bool = True
+) -> Dict[str, Any]:
+    """
+    Convert a PDF document to embeddings and save the results.
+    Uses parallel processing for docling pipeline and diagram processing.
+    
+    Args:
+        pdf_path (str): Path to the input PDF file
+        output_folder (str): Path where to save the embeddings (.pkl file)
+        embed_model_id (str): HuggingFace model ID for embeddings
+        max_tokens (int): Maximum tokens per chunk
+        max_tokens_expanded (int): Maximum tokens for expanded text embedding
+        batch_size (int): Batch size for embedding computation
+        keep_table_captions (bool): Whether to keep table captions in processing
+        insert_table_placeholder (bool): Whether to insert table placeholders
+        merge_peers (bool): Whether to merge undersized sibling chunks
+        diagram_to_text (bool): Whether to process diagrams to text
+        
+    Returns:
+        Dict[str, Any]: The payload dictionary that was saved
+    """
+    pdf_path = Path(pdf_path)
+    output_folder = Path(output_folder)
+    output_folder.mkdir(parents=True, exist_ok=True)
+    output_file = output_folder / f"{pdf_path.stem}.pkl"
+
+    print(f"Processing PDF: {pdf_path}")
+    print("🚀 Starting parallel processing...")
+
+    # Start both processes in parallel using ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        # Submit both tasks
+        docling_future = executor.submit(
+            process_docling_to_embeddings,
+            pdf_path,
+            embed_model_id,
+            max_tokens,
+            max_tokens_expanded,
+            batch_size,
+            keep_table_captions,
+            insert_table_placeholder,
+            merge_peers
+        )
+        
+        diagram_future = None
+        if diagram_to_text:
+            diagram_future = executor.submit(
+                process_diagrams_to_text,
+                pdf_path
+            )
+        
+        # Wait for both tasks to complete
+        print("⏳ Waiting for parallel tasks to complete...")
+        docling_result = docling_future.result()
+        print("✅ Docling processing completed")
+        
+        diagram_result = None
+        if diagram_future:
+            diagram_result = diagram_future.result()
+            print("✅ Diagram processing completed")
+        
+    # Now process diagram embeddings using the embedder from docling_result
+    diagram_embeddings = np.empty((0, 0), dtype=np.float32)
+    diagram_texts_expanded = []
+    diagram_page_numbers = []
+    diagram_metadata = []
+    
+    if diagram_to_text and diagram_result:
+        diagram_texts = diagram_result['diagram_texts']
+        diagram_page_numbers = diagram_result['diagram_page_numbers']
+        diagram_metadata = diagram_result['diagram_metadata']
+        
+        if diagram_texts:
+            print("Computing diagram embeddings...")
+            # Expand abbreviations in diagram texts using abbr_map from docling processing
+            abbr_map = docling_result['abbr_map']
+            diagram_texts_expanded = [
+                expand_abbreviations_excluding_parens(text, abbr_map) 
+                for text in diagram_texts
+            ]
+            
+            # Use the embedder from docling processing
+            embedder = docling_result['embedder']
+            diagram_embeddings = encode_texts(
+                model=embedder,
+                texts=diagram_texts_expanded,
+                batch_size=batch_size,
+                normalize=True,
+            )
+            print(f"✓ Created {len(diagram_texts_expanded)} diagram embeddings")
+            
+            # Validate diagram data consistency
+            assert len(diagram_texts_expanded) == len(diagram_page_numbers) == len(diagram_metadata)
+    
+    # Package results
     payload: Dict[str, Any] = {
         "pdf_name": Path(pdf_path).stem,
         "model_id": embed_model_id,
         "tokenizer_id": embed_model_id,
         "max_tokens": max_tokens,
-        "chunks": {
-            "original_texts": original_texts,  # list[str], original chunk texts
-            "texts": chunks_to_embed,               # list[str], one per chunk
-            "embeddings": chunk_embeddings,        # np.ndarray [n_chunks, d]
-            "page_numbers": chunk_page_numbers,           # list[int], page number for each chunk (0-based)
-        },
-        "tables": {
-            "texts": table_to_text_exp,                # list[str], one per table serialization. Expanded to LLMs
-            "embeddings": table_embeddings,        # np.ndarray [n_tables, d]
-            "original_texts": all_records_table_to_text,
-            "page_numbers": table_page_num,                # list[int], page number for each table (0-based)
-        },
+        "chunks": docling_result['chunks'],
+        "tables": docling_result['tables'],
         "diagrams": {
-            "texts": diagram_texts,                    # list[str], converted diagram descriptions. Expanded to LLMs
-            "embeddings": diagram_embeddings,          # np.ndarray [n_diagrams, d]
-            "page_numbers": diagram_page_numbers,      # list[int], page number for each diagram (0-based)
-            "metadata": diagram_metadata,              # list[dict], metadata for each diagram (coordinates, area, etc.)
+            "texts": diagram_texts_expanded,
+            "embeddings": diagram_embeddings,
+            "page_numbers": diagram_page_numbers,
+            "metadata": diagram_metadata,
         },
-        "expanded_text": {
-            "text": truncated_text,
-            "embedding": expanded_embedding,       # shape [1, d]
-        },
+        "expanded_text": docling_result['expanded_text'],
     }
         
     with open(output_file, "wb") as f:
         pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
         
-    embedding_dim = chunk_embeddings.shape[1] if chunk_embeddings.size else "n/a"
+    embedding_dim = docling_result['chunks']['embeddings'].shape[1] if docling_result['chunks']['embeddings'].size else "n/a"
     print(f"✓ Saved embeddings to: {output_file}")
-    print(f"Summary: {len(chunks_to_embed)} chunks | {len(table_to_text)} tables | {len(diagram_texts)} diagrams | Embedding dim: {embedding_dim}")
+    
+    chunk_count = len(docling_result['chunks']['texts'])
+    table_count = len(docling_result['tables']['texts'])
+    diagram_count = len(diagram_texts_expanded)
+    
+    print(f"Summary: {chunk_count} chunks | {table_count} tables | {diagram_count} diagrams | Embedding dim: {embedding_dim}")
     
     return payload
 
 
-def main(pdf_path: str, output_folder: Optional[str] = None):
+def main(pdf_path: str, output_folder: str):
     """Example usage of the pdf_to_embeddings function."""
     
     # Ensure output folder exists
@@ -401,11 +481,53 @@ def main(pdf_path: str, output_folder: Optional[str] = None):
 
 
 if __name__ == "__main__":
+    import glob
 
-    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf"
-    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf"
-    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf"
-    pdf_path = f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf"
-    # pdf_path = f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf"
+    # Define input and output directories
+    input_folders = [
+        f"{REPO_PATH}/data/clinical_guidelines/IDSA/",
+        f"{REPO_PATH}/data/clinical_guidelines/ASCO/", 
+        f"{REPO_PATH}/data/clinical_guidelines/NCCN/",
+        f"{REPO_PATH}/data/clinical_guidelines/Others/"  # Root folder for other PDFs like diabetes.pdf
+    ]
+    
     output_path = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/'
-    main(pdf_path, output_path)
+    
+    # Ensure output directory exists
+    Path(output_path).mkdir(parents=True, exist_ok=True)
+    
+    # Collect all PDF files from input folders
+    pdf_files = []
+    for folder in input_folders:
+        if os.path.exists(folder):
+            folder_pdfs = glob.glob(os.path.join(folder, "*.pdf"))
+            pdf_files.extend(folder_pdfs)
+    
+    print(f"Found {len(pdf_files)} PDF files to process")
+    
+    # Process each PDF file
+    processed_count = 0
+    skipped_count = 0
+    
+    for pdf_path in pdf_files:
+        pdf_name = Path(pdf_path).stem
+        output_file = Path(output_path) / f"{pdf_name}.pkl"
+        
+        # Check if output file already exists
+        if output_file.exists():
+            print(f"⏭️  Skipping {pdf_name} - output file already exists: {output_file}")
+            skipped_count += 1
+            continue
+        
+        try:
+            print(f"\n📄 Processing {pdf_name} ({processed_count + 1}/{len(pdf_files) - skipped_count})...")
+            result = main(pdf_path, output_path)
+            processed_count += 1
+            print(f"✅ Successfully processed {pdf_name}")
+        except Exception as e:
+            print(f"❌ Error processing {pdf_path}: {str(e)}")
+            import traceback
+            traceback.print_exc()
+    
+    print(f"\n🎉 Processing complete!")
+    print(f"📊 Summary: {processed_count} processed, {skipped_count} skipped, {len(pdf_files)} total")

@@ -21,31 +21,19 @@ if not REPO_PATH:
 
 sys.path.append(REPO_PATH)
 
-CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
+CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/chroma_db"
 
 
-# Import from the correct module name (3_highlight_pdf_text.py)
-import importlib.util
-
+# Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
     evaluate_claim_with_guidelines,
 )
+from lab.guideline_embeddings.highlight_pdf.highlight_pdf_text import (
+    extract_texts_from_evaluation_result,
+    highlight_text_in_pdf,
+    highlight_text_in_pdf_to_bytes,
+)
 from lab.utils.streamlit_utils import password_gate
-
-# Load the module dynamically since it starts with a number
-highlight_pdf_path = os.path.join(REPO_PATH, "lab/guideline_embeddings/3_highlight_pdf_text.py")
-spec = importlib.util.spec_from_file_location("highlight_pdf_module", highlight_pdf_path)
-
-if spec is None or spec.loader is None:
-    raise ImportError(f"Could not load module from {highlight_pdf_path}")
-
-highlight_module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(highlight_module)
-
-# Extract the functions we need
-extract_texts_from_evaluation_result = highlight_module.extract_texts_from_evaluation_result
-highlight_text_in_pdf = highlight_module.highlight_text_in_pdf
-highlight_text_in_pdf_to_bytes = highlight_module.highlight_text_in_pdf_to_bytes
 
 # Password protection - after imports are successful
 password_gate('Clinical Guideline Evidence Highlighter')
@@ -54,18 +42,19 @@ password_gate('Clinical Guideline Evidence Highlighter')
 
 # Page configuration
 st.set_page_config(
-    page_title="Clinical Guideline Evidence Highlighter",
+    page_title="Clinical Guideline Evidence Highlighter - Text & Diagrams",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
 st.title("🔬 Clinical Guideline Evidence Highlighter")
-st.markdown("Enter a clinical question or claim to find supporting evidence in guidelines and see highlighted PDF passages.")
+st.markdown("Enter a clinical question or claim to find supporting evidence in guidelines and see highlighted PDF passages with text highlights and diagram annotations.")
 
 # Available PDF options
 PDF_OPTIONS = {
     "Leishmaniasis (IDSA)": f"{REPO_PATH}/data/clinical_guidelines/IDSA/Leishmaniasis.pdf",
     "HER2 Breast Cancer (ASCO)": f"{REPO_PATH}/data/clinical_guidelines/ASCO/her2.pdf",
+    "Ampullary Adenocarcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/NCCN/ampullary.pdf",
     "Thyroid Carcinoma (NCCN)": f"{REPO_PATH}/data/clinical_guidelines/Thyroid Carcinoma.pdf",
     "Diabetes": f"{REPO_PATH}/data/clinical_guidelines/diabetes.pdf",
 }
@@ -182,25 +171,47 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
                     col_info, col_page = st.columns([3, 1])
                     
                     with col_info:
-                        st.write(f"**Category:** {category}")
+                        # Add visual indicator for diagram vs text
+                        if category == 'diagram':
+                            st.write(f"**Category:** 📊 {category.title()} (Red box)")
+                        else:
+                            st.write(f"**Category:** 📝 {category.title()}")
                         if page_num != 'Unknown':
                             st.write(f"**Page:** {page_num}")
                     
                     with col_page:
                         if page_num != 'Unknown':
-                            st.info(f"📄 Page {page_num}")
+                            if category == 'diagram':
+                                st.error(f"📊 Page {page_num}")  # Red for diagrams
+                            else:
+                                st.info(f"📄 Page {page_num}")   # Blue for text
                     
-                    # Display text snippet
-                    text = passage.get('text', passage.get('original_text', ''))
-                    if text:
-                        if len(text) > 500:
-                            st.write(f"**Text Preview:** {text[:500]}...")
-                            with st.expander("Show full text"):
-                                st.write(text)
-                        else:
-                            st.write(f"**Text:** {text}")
+                    # Display content based on category
+                    if category == 'diagram':
+                        # Show diagram description and coordinates
+                        text = passage.get('text', '')
+                        if text:
+                            st.write(f"**Diagram Description:** {text[:300]}{'...' if len(text) > 300 else ''}")
+                        
+                        # Show diagram metadata if available
+                        diagram_coords = passage.get('diagram_coordinates')
+                        diagram_area = passage.get('diagram_area')
+                        if diagram_coords:
+                            st.write(f"**Coordinates:** {diagram_coords}")
+                        if diagram_area:
+                            st.write(f"**Area:** {diagram_area:,.0f} pixels²")
                     else:
-                        st.warning("No text content available for this passage")
+                        # Display text snippet for non-diagram content
+                        text = passage.get('text', passage.get('original_text', ''))
+                        if text:
+                            if len(text) > 500:
+                                st.write(f"**Text Preview:** {text[:500]}...")
+                                with st.expander("Show full text"):
+                                    st.write(text)
+                            else:
+                                st.write(f"**Text:** {text}")
+                        else:
+                            st.warning("No text content available for this passage")
             else:
                 st.warning(f"⚠️ Passage ID {passage_id} not found in ranked passages")
     elif passage_ids:
@@ -268,6 +279,7 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
                 st.session_state.highlighted_pdf_bytes = highlighted_pdf_bytes
                 st.success(f"✅ Created {highlight_count} highlight annotations")
                 st.success("📖 The highlighted PDF is now shown in the viewer on the left!")
+                st.info("💡 Yellow highlights = text evidence, Red boxes = diagram evidence")
             else:
                 st.warning("⚠️ No text passages could be highlighted in the PDF")
         
@@ -280,8 +292,7 @@ def run_pipeline(user_input: str, pdf_path: str) -> Optional[Dict[str, Any]]:
         return None
 
 test_claim = '''
-Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
-given intravenously at 3 mg/kg daily on days 1-5 and 10 or 1-7 (total 18-21 mg/kg).
+The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
     '''
 
 # Main layout: two columns
@@ -381,4 +392,4 @@ with col_pdf:
 
 # Footer
 st.markdown("---")
-st.caption("🔬 Clinical Guideline Evidence Highlighter - Watson Holmes Lab")
+st.caption("🔬 Clinical Guideline Evidence Highlighter with Diagram Support - Watson Holmes Lab")
