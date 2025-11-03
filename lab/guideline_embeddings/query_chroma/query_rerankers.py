@@ -34,14 +34,13 @@ Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous le
 # SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 20
-TOP_K_tables = 7
-TOP_K_chunks = 30
-TOP_K_diagrams = 5        # Number of diagrams to retrieve
+TOP_K_tables = TOP_K      # Same as TOP_K by default  
+TOP_K_chunks = TOP_K
+TOP_K_diagrams = TOP_K    # Same as TOP_K by default
+MIN_REPRESENTATION = 2    # Minimum number of tables/diagrams to ensure representation
 USE_RERANKER = True       # Whether to use reranking
 SPLIT_SENTENCES = False   # Whether to split chunks into sentences for reranking
-RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"
-
-# Reranker model names (parametrized for easy configuration)
+RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"# Reranker model names (parametrized for easy configuration)
 QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # QwenReranker model name
 
 
@@ -523,7 +522,8 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
          pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
          split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
          reranker_model: str = RERANKER_MODEL, print_results: bool = True,
-         chroma_dir: str = CHROMA_DIR, top_k_diagrams: int = TOP_K_diagrams):
+         chroma_dir: str = CHROMA_DIR, top_k_diagrams: int = TOP_K_diagrams,
+         min_representation: int = MIN_REPRESENTATION):
     
     print(f"🔹 Loading Chroma from: {chroma_dir}")
     print(f"🔹 Model: {MODEL_ID}")
@@ -574,10 +574,41 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     
     print(f"🔹 Retrieved {len(chunks_hits)} chunks, {len(tables_hits)} tables, and {len(diagrams_hits)} diagrams")
     
-    # Rerank using selected model
-    reranked_results = rerank_with_model(query, all_hits, split_sentences, reranker_device, reranker_type, reranker_model)
+    # Sort all hits by distance (ascending - lower distance is better)
+    all_hits_sorted = sorted(all_hits, key=lambda x: x["distance"])
     
-    # Take top_k from reranked results
+    # Take top_k pieces for reranking based on distance
+    top_k_for_reranking = all_hits_sorted[:top_k]
+    
+    # Check if tables and diagrams are represented in the top_k
+    has_tables = any(hit["section"] == "tables" for hit in top_k_for_reranking)
+    has_diagrams = any(hit["section"] == "diagrams" for hit in top_k_for_reranking)
+    
+    # Add minimum representation of each missing category if not represented
+    additional_items = []
+    if not has_tables and tables_hits:
+        # Add top N tables by distance (where N = min_representation)
+        tables_sorted = sorted(tables_hits, key=lambda x: x["distance"])
+        tables_to_add = min(min_representation, len(tables_sorted))
+        additional_items.extend(tables_sorted[:tables_to_add])
+        print(f"🔹 Added top {tables_to_add} tables to ensure representation")
+    
+    if not has_diagrams and diagrams_hits:
+        # Add top N diagrams by distance (where N = min_representation)
+        diagrams_sorted = sorted(diagrams_hits, key=lambda x: x["distance"])
+        diagrams_to_add = min(min_representation, len(diagrams_sorted))
+        additional_items.extend(diagrams_sorted[:diagrams_to_add])
+        print(f"🔹 Added top {diagrams_to_add} diagrams to ensure representation")
+    
+    # Combine for final reranking set
+    final_reranking_set = top_k_for_reranking + additional_items
+    
+    print(f"🔹 Final reranking set: {len(final_reranking_set)} items (top {top_k} by distance + {len(additional_items)} additional)")
+    
+    # Rerank using selected model
+    reranked_results = rerank_with_model(query, final_reranking_set, split_sentences, reranker_device, reranker_type, reranker_model)
+    
+    # Take top_k from reranked results for final output
     final_results = reranked_results[:top_k]
     
     if print_results:
@@ -604,6 +635,6 @@ if __name__ == "__main__":
     results = rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
          split_sentences=split_sentences, 
          reranker_device=reranker_device, reranker_model=reranker_model,
-         chroma_dir=CHROMA_DIR)
+         chroma_dir=CHROMA_DIR, min_representation=MIN_REPRESENTATION)
 
     

@@ -26,6 +26,7 @@ sys.path.append(REPO_PATH)
 CHROMA_NAME = "diagrams"
 CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
 DEFAULT_PASSAGE_N = 12
+TOP_K = 50
 
 # Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
@@ -269,6 +270,7 @@ def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10
             
             evaluation_result = evaluate_claim_with_guidelines(
                 user_input=user_input.strip(),
+                top_k=TOP_K,
                 max_evidence_passages=max_evidence_passages,
                 print_evaluation=False,  # Don't print to console in streamlit
                 service_tier=st.session_state.service_tier,

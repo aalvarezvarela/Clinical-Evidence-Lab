@@ -12,8 +12,11 @@ REPO_PATH = os.getenv("REPO_PATH", os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(REPO_PATH)
 
 from query_chroma.query_rerankers import rerank_guidelines
+from utils.prompts import (
+    GUIDELINE_EVIDENCE_CHECKER_PROMPT,
+    OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT,
+)
 
-from utils.prompts import GUIDELINE_EVIDENCE_CHECKER_PROMPT, OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT
 from src.prompts.Prompt import Prompt
 
 
@@ -98,7 +101,9 @@ def evaluate_claim_with_guidelines(
     pdf_name_filter: Optional[str] = None,
     chroma_dir: Optional[str] = None,
     max_evidence_passages: int = 10,
-    model: str = "gpt-5",
+    top_k: int = 50,
+    min_representation: int = 3,
+    inference_model: str = "gpt-5",
     temperature: float = 1,
     service_tier = "default",
     print_evaluation: bool = False
@@ -113,8 +118,11 @@ def evaluate_claim_with_guidelines(
         pdf_name_filter: Filter to limit search to specific PDF files
         chroma_dir: Path to the Chroma database directory
         max_evidence_passages: Maximum number of evidence passages to send to the model
-        model: OpenAI model to use for evaluation
+        top_k: Number of top results to retrieve from ChromaDB for reranking
+        min_representation: Minimum number of tables/diagrams to ensure representation
+        inference_model: OpenAI model to use for evaluation
         temperature: Temperature for model generation (lower = more deterministic)
+        service_tier: OpenAI service tier ("default" or "flex")
         print_evaluation: Whether to print the evaluation process
         
     Returns:
@@ -134,11 +142,12 @@ def evaluate_claim_with_guidelines(
         # Set default query parameters
         default_params = {
             "query": user_input,
-            "top_k": 20,
+            "top_k": top_k,
             "pdf_name_filter": pdf_name_filter,
             "split_sentences": False,
             "reranker_device": "cuda",
-            "reranker_model": "ncbi/MedCPT-Cross-Encoder"
+            "reranker_model": "ncbi/MedCPT-Cross-Encoder",
+            "min_representation": min_representation
         }
         
         if query_params:
@@ -161,7 +170,7 @@ def evaluate_claim_with_guidelines(
     
     if print_evaluation:
         print(f"🔹 Evaluating claim with {max_evidence_passages} evidence passages...")
-        print(f"🔹 Using model: {model}")
+        print(f"🔹 Using model: {inference_model}")
     
     # Prepare the prompt
     openai.api_key = os.getenv("OPENAI_API_KEY")
@@ -175,7 +184,7 @@ def evaluate_claim_with_guidelines(
     try:       
         # Call the OpenAI API
         response = openai.chat.completions.create(
-            model=model,
+            model=inference_model,
             messages=messages,
             temperature=temperature,
             service_tier=service_tier,
