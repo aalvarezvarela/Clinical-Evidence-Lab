@@ -1,13 +1,8 @@
-import base64
-import glob
 import os
 import sys
-import tempfile
 import traceback
-from pathlib import Path
 from typing import Any, Dict, Optional
 
-import fitz  # PyMuPDF
 import streamlit as st
 import streamlit.components.v1 as components
 from dotenv import load_dotenv
@@ -26,7 +21,7 @@ sys.path.append(REPO_PATH)
 CHROMA_NAME = "diagrams"
 CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
 DEFAULT_PASSAGE_N = 12
-TOP_K = 50
+TOP_K = 60
 
 # Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
