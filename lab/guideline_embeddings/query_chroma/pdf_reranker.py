@@ -93,8 +93,22 @@ class PDFReranker:
         
         # Initialize components
         self.client = get_client(self.chroma_dir)
-        self.collections = get_collections(self.client)
+        self.collections = self._get_collections_with_diagrams(self.client)
         self.embedder = self._load_embedder_safe(self.model_id)
+    
+    def _get_collections_with_diagrams(self, client):
+        """Get collections including diagrams collection."""
+        collections = get_collections(client)
+        # Add diagrams collection if it exists, otherwise it will be created
+        try:
+            collections['diagrams'] = client.get_or_create_collection(
+                name="guidelines_diagrams", 
+                metadata={"hnsw:space": "cosine"}
+            )
+        except Exception as e:
+            print(f"⚠️  Could not create/access diagrams collection: {e}")
+            collections['diagrams'] = None
+        return collections
     
     def _load_embedder_safe(self, model_id: str) -> SentenceTransformer:
         """Load embedder with CPU fallback for memory issues."""
@@ -151,83 +165,248 @@ class PDFReranker:
         
         return [(v - min_val) / (max_val - min_val) for v in values]
     
-    def expanded_search(self, query: str) -> List[Tuple[str, str, float]]:
-        """Step 1: Search expanded collection for top K PDFs.
+    def full_text_search(self, query: str, max_number = 10) -> List[Tuple[str, str, float]]:
+        """Step 1: Search expanded collection with dynamic candidate selection based on score drop-offs.
+        
+        Strategy:
+        1. Get top 10 results from expanded search
+        2. Select candidates based on score drop-offs:
+           - If 1st to 2nd drop > 20%, select only 1st
+           - Otherwise, continue until 20% drop from #1 or 30% drop from #4
+           - Maximum of 10 candidates
         
         Returns:
             List of (pdf_id, title, similarity_score) tuples
         """
-        print(f"🔹 Step 1: Expanded search (top {self.k_expanded} PDFs)")
+        print(f"🔹 Step 1: Dynamic expanded search (adaptive candidate selection)")
         
         query_embedding = embed_query(self.embedder, query)
         
-        # Search expanded collection
+        # Search expanded collection for top 10 results
         results = search_one_section(
             self.collections['expanded'],
             query_embedding,
-            k=self.k_expanded
+            k=max_number  # Always get top max_number first
         )
         
         hits = flatten_result('expanded', results)
         
-        candidates = []
+        # Convert to candidates with similarity scores
+        all_candidates = []
         for hit in hits:
             pdf_id = self._get_pdf_id(hit['metadata'])
             title = self._get_pdf_title(hit['metadata'])
             similarity = self._distance_to_similarity(hit['distance'])
-            candidates.append((pdf_id, title, similarity))
-            print(f"  📄 {pdf_id}: {similarity:.4f}")
+            all_candidates.append((pdf_id, title, similarity))
         
-        return candidates
+        if not all_candidates:
+            print("  ❌ No candidates found")
+            return []
+        
+        # Apply dynamic selection strategy
+        selected_candidates = self._apply_dynamic_selection(all_candidates)
+        
+        # Print results
+        print(f"  � Selected {len(selected_candidates)} candidates from {len(all_candidates)} total:")
+        for i, (pdf_id, title, similarity) in enumerate(selected_candidates, 1):
+            print(f"    {i}. �📄 {pdf_id}: {similarity:.4f}")
+        
+        return selected_candidates
     
+    def _apply_dynamic_selection(
+        self,
+        candidates: List[Tuple[str, str, float]],
+        *,
+        drop_prev_pct: float = 20.0,
+        drop_top_pct: float = 30.0,
+        debug: bool = True,
+    ) -> List[Tuple[str, str, float]]:
+        """
+        Select candidates based on relative score drops.
+
+        Rules:
+        - Always include the first (top) candidate.
+        - For each subsequent candidate i:
+            include if (drop vs previous) < drop_prev_pct  OR  (drop vs top) < drop_top_pct
+            Otherwise stop selection.
+        - Cap selection at max_candidates.
+
+        Args:
+            candidates: List of (id, title, score) sorted by score descending.
+            drop_prev_pct: Max allowed % drop vs previous candidate.
+            drop_top_pct: Max allowed % drop vs top candidate.
+            max_candidates: Upper bound on number of returned items.
+            debug: If True, print simple diagnostics.
+
+        Returns:
+            List of selected candidates.
+        """
+        if not candidates:
+            return []
+        if len(candidates) == 1:
+            return candidates
+
+        # Ensure sorted by score desc just in case
+        candidates = sorted(candidates, key=lambda c: c[2], reverse=True)
+        selected = [candidates[0]]
+        top_score = candidates[0][2]
+
+        if debug:
+            print(f"Top score: {top_score:.4f}")
+
+        # Guard against zero / negative top score; if non-positive, only use prev-based rule
+        use_top_rule = top_score > 0
+
+        for i in range(1, len(candidates)):
+            prev_score = candidates[i - 1][2]
+            curr_score = candidates[i][2]
+
+            # Avoid division by zero for prev rule
+            can_eval_prev = prev_score > 0
+            drop_vs_prev = ((prev_score - curr_score) / prev_score * 100) if can_eval_prev else float("inf")
+            drop_vs_top = ((top_score - curr_score) / top_score * 100) if use_top_rule else float("inf")
+
+            include = (drop_vs_prev <= drop_prev_pct) and (use_top_rule and drop_vs_top <= drop_top_pct)
+
+            if debug:
+                print(
+                    f"#{i+1}: score={curr_score:.4f} | "
+                    f"drop_prev={drop_vs_prev if drop_vs_prev!=float('inf') else 'NA'}% | "
+                    f"drop_top={drop_vs_top if drop_vs_top!=float('inf') else 'NA'}% | "
+                    f"include={include}"
+                )
+
+            if not include:
+                break
+
+            selected.append(candidates[i])
+
+        if debug:
+            print(f"Selected {len(selected)} / {len(candidates)}")
+
+        return selected
+
     def chunk_search(self, query: str, candidates: List[Tuple[str, str, float]]) -> Dict[str, Dict[str, Any]]:
-        """Step 2: Search chunks for each candidate PDF.
+        """Step 2: Search chunks, tables, and diagrams globally to find best pieces and discover new PDFs.
+        
+        Strategy:
+        1. Search ALL chunks/tables/diagrams without PDF filtering
+        2. Get top 20 best pieces globally
+        3. Extract PDF names from these pieces
+        4. Add any newly discovered PDFs to candidates
+        5. Then compute metrics for all PDFs (original + discovered)
         
         Returns:
             Dict mapping pdf_id to chunk metrics
         """
-        print(f"\n🔹 Step 2: Chunk search ({self.n_chunks} chunks per PDF)")
+        print(f"\n🔹 Step 2: Global multi-collection search (top 20 pieces globally)")
         
         query_embedding = embed_query(self.embedder, query)
-        chunk_metrics = {}
         
-        for pdf_id, title, expanded_score in candidates:
-            print(f"  📄 Processing {pdf_id}...")
-            
-            # Search chunks for this specific PDF
+        # Step 1: Get top pieces globally across all collections
+        all_global_hits = []
+        
+        # Search chunks globally (no PDF filter)
+        if self.collections['chunks']:
             chunk_results = search_one_section(
                 self.collections['chunks'],
                 query_embedding,
-                k=self.n_chunks,
-                pdf_name_filter=pdf_id
+                k=50,  # Get more to ensure we have good coverage
+                pdf_name_filter=None  # No filtering!
             )
-            
-            # Also search tables for this PDF
+            chunk_hits = flatten_result('chunks', chunk_results)
+            all_global_hits.extend(chunk_hits)
+            print(f"  📝 Found {len(chunk_hits)} chunk hits globally")
+        
+        # Search tables globally
+        if self.collections['tables']:
             table_results = search_one_section(
                 self.collections['tables'],
                 query_embedding,
-                k=self.n_chunks,
-                pdf_name_filter=pdf_id
+                k=50,  # Get more to ensure we have good coverage
+                pdf_name_filter=None  # No filtering!
             )
-            
-            # Combine chunk and table results
-            chunk_hits = flatten_result('chunks', chunk_results)
             table_hits = flatten_result('tables', table_results)
-            all_hits = chunk_hits + table_hits
+            all_global_hits.extend(table_hits)
+            print(f"  📊 Found {len(table_hits)} table hits globally")
+        
+        # Search diagrams globally
+        if self.collections['diagrams']:
+            diagram_results = search_one_section(
+                self.collections['diagrams'],
+                query_embedding,
+                k=50,  # Get more to ensure we have good coverage
+                pdf_name_filter=None  # No filtering!
+            )
+            diagram_hits = flatten_result('diagrams', diagram_results)
+            all_global_hits.extend(diagram_hits)
+            print(f"  🎨 Found {len(diagram_hits)} diagram hits globally")
+        
+        # Step 2: Get top 20 pieces globally
+        all_global_hits = sorted(all_global_hits, key=lambda x: x['distance'])[:20]
+        
+        # Step 3: Extract PDF names from top pieces
+        discovered_pdfs = set()
+        original_candidate_pdfs = {candidate[0] for candidate in candidates}
+        
+        for hit in all_global_hits:
+            pdf_id = self._get_pdf_id(hit['metadata'])
+            discovered_pdfs.add(pdf_id)
+        
+        # Step 4: Find newly discovered PDFs
+        new_pdfs = discovered_pdfs - original_candidate_pdfs
+        
+        if new_pdfs:
+            print(f"  🔍 Discovered {len(new_pdfs)} new PDFs from global search:")
+            for pdf_id in sorted(new_pdfs):
+                print(f"    📄 {pdf_id}")
             
-            # Sort by distance and take top N
-            all_hits = sorted(all_hits, key=lambda x: x['distance'])[:self.n_chunks]
+            # Add new PDFs to candidates (we'll need to get their expanded scores)
+            updated_candidates = list(candidates)  # Copy original candidates
             
-            if all_hits:
-                similarities = [self._distance_to_similarity(hit['distance']) for hit in all_hits]
-                num_hits = len(all_hits)
+            # For new PDFs, we need to get their expanded scores
+            for pdf_id in new_pdfs:
+                # Find the title from the global hits
+                title = "Unknown Title"
+                for hit in all_global_hits:
+                    if self._get_pdf_id(hit['metadata']) == pdf_id:
+                        title = self._get_pdf_title(hit['metadata'])
+                        break
+                
+                # Get expanded score for this PDF
+                expanded_score = self._get_expanded_score_for_pdf(query_embedding, pdf_id)
+                updated_candidates.append((pdf_id, title, expanded_score))
+                print(f"    📄 {pdf_id}: expanded_score={expanded_score:.4f}")
+        else:
+            print(f"  ✅ No new PDFs discovered (all top pieces from known candidates)")
+            updated_candidates = candidates
+        
+        # Step 5: Now compute metrics for all PDFs (original + discovered)
+        print(f"\n  📊 Computing metrics for {len(updated_candidates)} total PDFs:")
+        
+        chunk_metrics = {}
+        
+        for pdf_id, title, expanded_score in updated_candidates:
+            print(f"  📄 Processing {pdf_id}...")
+            
+            # Get all hits for this specific PDF from our global search
+            pdf_hits = [hit for hit in all_global_hits if self._get_pdf_id(hit['metadata']) == pdf_id]
+            
+            # If no hits in global top 20, search specifically for this PDF
+            if not pdf_hits:
+                pdf_hits = self._search_pdf_specifically(query_embedding, pdf_id)
+            
+            if pdf_hits:
+                similarities = [self._distance_to_similarity(hit['distance']) for hit in pdf_hits]
+                num_hits = len(pdf_hits)
                 avg_chunk_score = np.mean(similarities)
                 max_chunk_score = max(similarities)
                 
                 # Count table/diagram hits
                 table_diagram_hits = sum(
-                    1 for hit in all_hits 
-                    if self._is_table_or_diagram(hit['metadata']) or hit['section'] == 'tables'
+                    1 for hit in pdf_hits 
+                    if (self._is_table_or_diagram(hit['metadata']) or 
+                        hit['section'] in ['tables', 'diagrams'])
                 )
             else:
                 num_hits = 0
@@ -242,12 +421,80 @@ class PDFReranker:
                 'avg_chunk_score': avg_chunk_score,
                 'max_chunk_score': max_chunk_score,
                 'table_diagram_hits': table_diagram_hits,
-                'hits': all_hits  # Keep for debugging
+                'hits': pdf_hits  # Keep for debugging
             }
             
-            print(f"    Hits: {num_hits}, Avg: {avg_chunk_score:.4f}, Max: {max_chunk_score:.4f}, Tables: {table_diagram_hits}")
+            # Show breakdown by collection type
+            chunk_count = sum(1 for hit in pdf_hits if hit['section'] == 'chunks')
+            table_count = sum(1 for hit in pdf_hits if hit['section'] == 'tables')
+            diagram_count = sum(1 for hit in pdf_hits if hit['section'] == 'diagrams')
+            
+            print(f"    Total: {num_hits} (📝{chunk_count} chunks, 📊{table_count} tables, 🎨{diagram_count} diagrams)")
+            print(f"    Scores - Avg: {avg_chunk_score:.4f}, Max: {max_chunk_score:.4f}, Visual: {table_diagram_hits}")
         
         return chunk_metrics
+    
+    def _get_expanded_score_for_pdf(self, query_embedding: List[float], pdf_id: str) -> float:
+        """Get the expanded score for a specific PDF."""
+        try:
+            # Search expanded collection for this specific PDF
+            results = search_one_section(
+                self.collections['expanded'],
+                query_embedding,
+                k=1,
+                pdf_name_filter=pdf_id
+            )
+            
+            hits = flatten_result('expanded', results)
+            if hits:
+                return self._distance_to_similarity(hits[0]['distance'])
+            else:
+                print(f"    ⚠️ No expanded embedding found for {pdf_id}, using default score 0.0")
+                return 0.0
+                
+        except Exception as e:
+            print(f"    ⚠️ Error getting expanded score for {pdf_id}: {e}")
+            return 0.0
+    
+    def _search_pdf_specifically(self, query_embedding: List[float], pdf_id: str) -> List[Dict[str, Any]]:
+        """Search for a specific PDF across all collections."""
+        pdf_hits = []
+        
+        # Search chunks for this PDF
+        if self.collections['chunks']:
+            chunk_results = search_one_section(
+                self.collections['chunks'],
+                query_embedding,
+                k=self.n_chunks,
+                pdf_name_filter=pdf_id
+            )
+            chunk_hits = flatten_result('chunks', chunk_results)
+            pdf_hits.extend(chunk_hits)
+        
+        # Search tables for this PDF
+        if self.collections['tables']:
+            table_results = search_one_section(
+                self.collections['tables'],
+                query_embedding,
+                k=self.n_chunks,
+                pdf_name_filter=pdf_id
+            )
+            table_hits = flatten_result('tables', table_results)
+            pdf_hits.extend(table_hits)
+        
+        # Search diagrams for this PDF
+        if self.collections['diagrams']:
+            diagram_results = search_one_section(
+                self.collections['diagrams'],
+                query_embedding,
+                k=self.n_chunks,
+                pdf_name_filter=pdf_id
+            )
+            diagram_hits = flatten_result('diagrams', diagram_results)
+            pdf_hits.extend(diagram_hits)
+        
+        # Return top hits sorted by distance
+        return sorted(pdf_hits, key=lambda x: x['distance'])[:self.n_chunks]
     
     def normalize_and_score(self, chunk_metrics: Dict[str, Dict[str, Any]]) -> List[PDFMetrics]:
         """Step 3-4: Normalize metrics and compute final scores.
@@ -322,8 +569,8 @@ class PDFReranker:
         print(f"📊 Query: {query}")
         print(f"🔧 Config: K_expanded={self.k_expanded}, N_chunks={self.n_chunks}")
         
-        # Step 1: Expanded search
-        candidates = self.expanded_search(query)
+        # Step 1: Expanded Full text searchsearch
+        candidates = self.full_text_search(query)
         
         if not candidates:
             print("❌ No candidates found in expanded search")
@@ -337,44 +584,7 @@ class PDFReranker:
         
         return final_results
     
-    def save_results(self, results: List[PDFMetrics], output_dir: str, query: str) -> Tuple[str, str]:
-        """Save results to JSON and CSV files.
-        
-        Returns:
-            Tuple of (json_path, csv_path)
-        """
-        os.makedirs(output_dir, exist_ok=True)
-        
-        # Sanitize query for filename
-        safe_query = "".join(c if c.isalnum() or c in (' ', '-', '_') else '' for c in query)
-        safe_query = safe_query.replace(' ', '_')[:50]
-        
-        # JSON output
-        json_path = os.path.join(output_dir, f"reranked_pdfs_{safe_query}.json")
-        json_data = {
-            'query': query,
-            'config': {
-                'k_expanded': self.k_expanded,
-                'n_chunks': self.n_chunks,
-                'weights': self.weights
-            },
-            'results': [result.to_dict() for result in results]
-        }
-        
-        with open(json_path, 'w') as f:
-            json.dump(json_data, f, indent=2)
-        
-        # CSV output
-        csv_path = os.path.join(output_dir, f"reranked_pdfs_{safe_query}.csv")
-        if results:
-            fieldnames = list(results[0].to_dict().keys())
-            with open(csv_path, 'w', newline='') as f:
-                writer = csv.DictWriter(f, fieldnames=fieldnames)
-                writer.writeheader()
-                for result in results:
-                    writer.writerow(result.to_dict())
-        
-        return json_path, csv_path
+    
 
 
 def print_results(results: List[PDFMetrics], query: str):
@@ -497,7 +707,8 @@ if __name__ == "__main__":
     REPO_PATH = os.getenv("REPO_PATH", "../../")
     
     # Default parameters - configure these as needed
-    query = "Liposomal amphotericin B treatment for leishmaniasis"
+    query = """The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
+"""
     k_expanded = 5
     n_chunks = 20
     alpha = 0.40
@@ -509,7 +720,7 @@ if __name__ == "__main__":
     save_results = False
     print_output = True
     
-    CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
+    CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/chroma_db"
     MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
     
     # Run the PDF reranker with the configured parameters
