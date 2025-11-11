@@ -139,7 +139,8 @@ def process_docling_to_embeddings(
     batch_size: int,
     keep_table_captions: bool,
     insert_table_placeholder: bool,
-    merge_peers: bool
+    merge_peers: bool,
+    pdf_max_workers: int = 4
 ) -> Dict[str, Any]:
     """
     Process PDF through docling pipeline to create text and table embeddings.
@@ -147,11 +148,14 @@ def process_docling_to_embeddings(
     """
     print("🔄 Starting docling processing...")
     
-    # 1) Convert PDF to markdown per page
-    docs, text_per_page = pdf_to_markdown_per_page(pdf_path)
+    # 1) Convert PDF to markdown per page (now parallelized)
+    docs, text_per_page = pdf_to_markdown_per_page(pdf_path, normalize=False, max_workers=pdf_max_workers)
     print("✓ PDF converted to markdown")
     
-    total_md_text = "\n\n".join(text_per_page[i] for i in range(len(text_per_page)))
+    #ensure it is sorted by page number
+    text_per_page = sorted(text_per_page.keys())
+    
+    total_md_text = "\n\n".join(text_per_page[i] for i in text_per_page)
     
     # 2) Extract and expand abbreviations
     abbr_map = extract_abbreviations(total_md_text)
@@ -337,7 +341,9 @@ def pdf_to_embeddings(
     keep_table_captions: bool = False,
     insert_table_placeholder: bool = False,
     merge_peers: bool = True,
-    diagram_to_text: bool = True
+    diagram_to_text: bool = True,
+    parallel_diagram_processing: bool = True,
+    pdf_max_workers: int = 4
 ) -> Dict[str, Any]:
     """
     Convert a PDF document to embeddings and save the results.
@@ -354,6 +360,8 @@ def pdf_to_embeddings(
         insert_table_placeholder (bool): Whether to insert table placeholders
         merge_peers (bool): Whether to merge undersized sibling chunks
         diagram_to_text (bool): Whether to process diagrams to text
+        max_workers (int): Number of workers for parallel processing (docling + diagrams)
+        pdf_max_workers (int): Number of workers for parallel PDF page processing
         
     Returns:
         Dict[str, Any]: The payload dictionary that was saved
@@ -367,7 +375,10 @@ def pdf_to_embeddings(
     print("🚀 Starting parallel processing...")
 
     # Start both processes in parallel using ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    max_workers = 1
+    if parallel_diagram_processing:
+        max_workers = 2
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
         # Submit both tasks
         docling_future = executor.submit(
             process_docling_to_embeddings,
@@ -378,7 +389,8 @@ def pdf_to_embeddings(
             batch_size,
             keep_table_captions,
             insert_table_placeholder,
-            merge_peers
+            merge_peers,
+            pdf_max_workers
         )
         
         diagram_future = None
@@ -474,7 +486,8 @@ def main(pdf_path: str, output_folder: str):
         output_folder=output_folder,
         embed_model_id="Qwen/Qwen3-Embedding-0.6B",
         max_tokens=600,
-        batch_size=6
+        batch_size=6,
+        pdf_max_workers=1  # Use more workers for PDF page processing
     )
     print("Processing complete!")
     return result
@@ -491,7 +504,7 @@ if __name__ == "__main__":
         f"{REPO_PATH}/data/clinical_guidelines/Others/"  # Root folder for other PDFs like diabetes.pdf
     ]
     
-    output_path = f'{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/'
+    output_path = f'{REPO_PATH}/data/clinical_embeddings/nov25/'
     
     # Ensure output directory exists
     Path(output_path).mkdir(parents=True, exist_ok=True)

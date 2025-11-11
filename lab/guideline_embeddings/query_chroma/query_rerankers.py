@@ -20,40 +20,6 @@ sys.path.append(REPO_PATH)
 
 from src.rerankers.QwenReranker import QwenReranker
 
-# ------------------------------------------------------------------------------
-# Configuration variables (edit these)
-# ------------------------------------------------------------------------------
-
-CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
-MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
-
-QUERY = """
-Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
-""".strip()
-
-# SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
-PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
-TOP_K = 20
-TOP_K_tables = TOP_K      # Same as TOP_K by default  
-TOP_K_chunks = TOP_K
-TOP_K_diagrams = TOP_K    # Same as TOP_K by default
-MIN_REPRESENTATION = 2    # Minimum number of tables/diagrams to ensure representation
-USE_RERANKER = True       # Whether to use reranking
-SPLIT_SENTENCES = False   # Whether to split chunks into sentences for reranking
-RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"# Reranker model names (parametrized for easy configuration)
-QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # QwenReranker model name
-
-
-RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"
-# RERANKER_MODEL = "Alibaba-NLP/gte-large-en-v1.5"
-# MedCPT Cross-Encoder model name
-# Alternative reranker options:
-# QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # Qwen LLM-based reranker
-# MEDCPT_RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"  # Original MedCPT Cross-Encoder
-# MEDCPT_RERANKER_MODEL = "WhereIsAI/pubmed-angle-large-en"  # PubMed Angle Large reranker
-# ------------------------------------------------------------------------------
-
-
 SECTIONS = ("chunks", "tables", "expanded", "diagrams")
 
 
@@ -102,9 +68,17 @@ def search_one_section(
     collection,
     query_embedding: list[float],
     k: int,
-    pdf_name_filter: str | None = None,
+    pdf_name_filter: str | List[str] | None = None,
 ) -> dict:
-    where = {"pdf_name": pdf_name_filter} if pdf_name_filter else None
+    where = None
+    if pdf_name_filter:
+        if isinstance(pdf_name_filter, list):
+            # Use $in operator for multiple values
+            where = {"pdf_name": {"$in": pdf_name_filter}}
+        else:
+            # Single value
+            where = {"pdf_name": pdf_name_filter}
+    
     return collection.query(
         query_embeddings=[query_embedding],
         n_results=k,
@@ -154,7 +128,7 @@ def split_into_sentences(text: str) -> List[str]:
 def get_cross_encoder(model_name: Optional[str] = None, device: str = "cpu"):
     """Load Cross-Encoder model and tokenizer."""
     if model_name is None:
-        model_name = RERANKER_MODEL
+        model_name = "ncbi/MedCPT-Cross-Encoder"  # Default model
     print(f"🔹 Loading Cross-Encoder: {model_name} on device: {device}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     model = AutoModelForSequenceClassification.from_pretrained(
@@ -359,13 +333,13 @@ def rerank_with_model(query: str, results: List[Dict[str, Any]],
     
     # Choose reranking model
     if model_type.lower() == "qwen":
-        # Use provided model_name or default to QWEN_RERANKER_MODEL
-        qwen_model = model_name if model_name else QWEN_RERANKER_MODEL
+        # Use provided model_name or default to Qwen reranker
+        qwen_model = model_name if model_name else "Qwen/Qwen3-Reranker-0.6B"
         reranker = QwenReranker(device=device, model_name=qwen_model)
         scores = reranker.score(query, documents_to_score)
     else:
-        # Use provided model_name or default to MEDCPT_RERANKER_MODEL
-        medcpt_model = model_name if model_name else RERANKER_MODEL
+        # Use provided model_name or default to MedCPT Cross-Encoder
+        medcpt_model = model_name if model_name else "ncbi/MedCPT-Cross-Encoder"
         tokenizer, model = get_cross_encoder(medcpt_model, device)
         scores = ce_rerank(query, documents_to_score, tokenizer, model, device)
         # Clean up models from memory
@@ -520,19 +494,28 @@ def to_pos_text_category(
 
     return out
 
-def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K, 
-         pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
-         split_sentences: bool = SPLIT_SENTENCES, reranker_device: str = RERANKER_DEVICE,
-         reranker_model: str = RERANKER_MODEL, print_results: bool = True,
-         chroma_dir: str = CHROMA_DIR, top_k_diagrams: int = TOP_K_diagrams,
-         min_representation: int = MIN_REPRESENTATION):
+def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top_k: int, 
+         pdf_name_filter: Optional[Union[str, List[str]]] = None,
+         split_sentences: bool = False, reranker_device: str = 'cuda',
+         reranker_model: str = 'ncbi/MedCPT-Cross-Encoder', print_results: bool = True,
+         top_k_tables: Optional[int] = None, top_k_chunks: Optional[int] = None,
+         top_k_diagrams: Optional[int] = None, min_representation: int = 2):
     
-    print(f"🔹 Loading Chroma from: {chroma_dir}")
-    print(f"🔹 Model: {MODEL_ID}")
+    # Set default values for top_k parameters if not provided
+    if top_k_chunks is None:
+        top_k_chunks = top_k
+    if top_k_tables is None:
+        top_k_tables = top_k
+    if top_k_diagrams is None:
+        top_k_diagrams = top_k
+    
     print(f"🔹 Query: '{query}' ")
     
     if pdf_name_filter:
-        print(f"🔹 PDF Filter: {pdf_name_filter}")
+        if isinstance(pdf_name_filter, list):
+            print(f"🔹 PDF Filter: {pdf_name_filter} (filtering for {len(pdf_name_filter)} PDFs)")
+        else:
+            print(f"🔹 PDF Filter: {pdf_name_filter}")
     
     # Determine reranker type from model name
     reranker_type = get_reranker_type_from_model(reranker_model)
@@ -541,21 +524,19 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     if split_sentences:
         print(f"🔹 Will split chunks into sentences for reranking")
 
-    client = get_client(chroma_dir)
     cols = get_collections(client)
-    embedder = load_embedder(MODEL_ID)
-    q_emb = embed_query(embedder, query)
+    q_emb = query_embedding
 
     # For the new requirements: get top 10 chunks and top 10 tables specifically
    
     print("🔹 Getting chunks, tables, and diagrams...")
     
     # Get chunks
-    chunks_res = search_one_section(cols["chunks"], q_emb, k=TOP_K_chunks, pdf_name_filter=pdf_name_filter)
+    chunks_res = search_one_section(cols["chunks"], q_emb, k=top_k_chunks, pdf_name_filter=pdf_name_filter)
     chunks_hits = flatten_result("chunks", chunks_res)
     
     # Get tables
-    tables_res = search_one_section(cols["tables"], q_emb, k=TOP_K_tables, pdf_name_filter=pdf_name_filter)
+    tables_res = search_one_section(cols["tables"], q_emb, k=top_k_tables, pdf_name_filter=pdf_name_filter)
     tables_hits = flatten_result("tables", tables_res)
     
     # Get diagrams with error handling
@@ -619,24 +600,60 @@ def rerank_guidelines(query: str = QUERY, top_k: int = TOP_K,
     formatted_output = to_pos_text_category(final_results, key_mode="rank")
     
     return formatted_output
-    
+
+
         
 
 
 if __name__ == "__main__":
 
+    
+    CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/chroma_db"
+    MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
+
+    QUERY = """
+    Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
+    """.strip()
+
+    # SECTION = "chunks"        # options: "chunks", "tables", "expanded", "all"
+    PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or ["Leishmaniasis", "HIV"] or None
+    TOP_K = 20
+    TOP_K_tables = TOP_K      # Same as TOP_K by default  
+    TOP_K_chunks = TOP_K
+    TOP_K_diagrams = TOP_K    # Same as TOP_K by default
+    MIN_REPRESENTATION = 2    # Minimum number of tables/diagrams to ensure representation
+    USE_RERANKER = True       # Whether to use reranking
+    SPLIT_SENTENCES = False   # Whether to split chunks into sentences for reranking
+    RERANKER_DEVICE = "cuda"   # Device for all rerankers: "cpu" or "cuda"# Reranker model names (parametrized for easy configuration)
+    QWEN_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"  # QwenReranker model name
+
+
+    RERANKER_MODEL = "ncbi/MedCPT-Cross-Encoder"
+    
     query = QUERY
     top_k = TOP_K
-    pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
+    pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or ["Leishmaniasis", "HIV"] or None
     # pdf_name_filter = None  # e.g. "Leishmaniasis" or None
 
     split_sentences = SPLIT_SENTENCES
     reranker_device = RERANKER_DEVICE
     reranker_model = RERANKER_MODEL  # Default to RERANKER_MODEL
     
-    results = rerank_guidelines(query=query, top_k=top_k, pdf_name_filter=pdf_name_filter,
-         split_sentences=split_sentences, 
-         reranker_device=reranker_device, reranker_model=reranker_model,
-         chroma_dir=CHROMA_DIR, min_representation=MIN_REPRESENTATION)
+    # Create client and embeddings for the new function signature
+    client = get_client(CHROMA_DIR)
+    embedder = load_embedder(MODEL_ID)
+    query_embedding = embed_query(embedder, query)
+    
+    results = rerank_guidelines(
+        query=query,
+        query_embedding=query_embedding,
+        client=client,
+        top_k=top_k, 
+        pdf_name_filter=pdf_name_filter,
+        split_sentences=split_sentences, 
+        reranker_device=reranker_device, 
+        reranker_model=reranker_model,
+        min_representation=MIN_REPRESENTATION
+    )
 
     

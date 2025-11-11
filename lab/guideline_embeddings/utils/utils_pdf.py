@@ -1,6 +1,7 @@
 import gc
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from typing import Dict
 
@@ -9,6 +10,7 @@ import torch
 from docling.document_converter import DocumentConverter
 from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
 from tqdm import tqdm
+
 from lab.guideline_embeddings.utils.utils_preprocessing import (
     expand_abbreviations_excluding_parens,
     normalize_text_for_abbreviations,
@@ -126,27 +128,80 @@ def get_num_pages(pdf_path: str) -> int:
     doc = fitz.open(pdf_path)
     return doc.page_count
 
-def pdf_to_markdown_per_page(pdf_path, normalize=False):
-    text_per_page = {}
-    docs = {}
-    converter = DocumentConverter()
-
-    n_total_pages = get_num_pages(pdf_path)
-    for npage in tqdm(range(n_total_pages), desc="Processing PDF pages", unit="page"):
-        result = converter.convert(pdf_path, page_range=(npage+1, npage+1))
+def _process_single_page(pdf_path: str, page_num: int, normalize: bool = False):
+    """
+    Process a single page of a PDF document.
+    This function is designed to be called in parallel.
+    """
+    try:
+        converter = DocumentConverter()
+        result = converter.convert(pdf_path, page_range=(page_num+1, page_num+1))
         page_doc = result.document
         md_text = page_doc.export_to_markdown()
+        
         if normalize:
             md_text = normalize_pdf_text(md_text)
-        text_per_page[npage] = md_text
-        docs[npage] = page_doc
+        
+        # Clean up to avoid memory issues
         del result
+        del converter
         gc.collect()
-        torch.cuda.empty_cache()
+        
+        return page_num, page_doc, md_text
+        
+    except Exception as e:
+        print(f"Error processing page {page_num}: {e}")
+        return page_num, None, None
 
-    del converter
+def pdf_to_markdown_per_page(pdf_path, normalize=False, max_workers=None):
+    """
+    Convert PDF to markdown per page using parallel processing.
+    
+    Args:
+        pdf_path: Path to the PDF file
+        normalize: Whether to normalize the text
+        max_workers: Maximum number of worker threads. If None, uses min(4, number of pages)
+    
+    Returns:
+        tuple: (docs, text_per_page) where docs is a dict of page_num -> DoclingDocument
+               and text_per_page is a dict of page_num -> markdown text
+    """
+    text_per_page = {}
+    docs = {}
+    
+    n_total_pages = get_num_pages(pdf_path)
+    
+    # Set reasonable default for max_workers
+    if max_workers is None:
+        max_workers = min(4, n_total_pages)  # Don't use too many threads for small PDFs
+    
+    print(f"Processing {n_total_pages} pages with {max_workers} workers...")
+    
+    # Process pages in parallel
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        # Submit all page processing tasks
+        future_to_page = {
+            executor.submit(_process_single_page, pdf_path, page_num, normalize): page_num
+            for page_num in range(n_total_pages)
+        }
+        
+        # Collect results with progress bar
+        with tqdm(total=n_total_pages, desc="Processing PDF pages", unit="page") as pbar:
+            for future in as_completed(future_to_page):
+                page_num, page_doc, md_text = future.result()
+                
+                if page_doc is not None and md_text is not None:
+                    docs[page_num] = page_doc
+                    text_per_page[page_num] = md_text
+                else:
+                    print(f"Failed to process page {page_num}")
+                
+                pbar.update(1)
+    
+    # Clean up memory
     gc.collect()
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     
     return docs, text_per_page
 

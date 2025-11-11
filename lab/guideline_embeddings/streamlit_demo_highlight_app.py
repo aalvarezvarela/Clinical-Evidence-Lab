@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 import traceback
@@ -22,6 +23,7 @@ CHROMA_NAME = "diagrams"
 CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
 DEFAULT_PASSAGE_N = 12
 TOP_K = 60
+BIENCODER = "Qwen/Qwen3-Embedding-0.6B"
 
 # Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
@@ -31,7 +33,22 @@ from lab.guideline_embeddings.highlight_pdf.highlight_pdf_text import (
     extract_texts_from_evaluation_result,
     highlight_text_in_pdf_to_bytes,
 )
+from lab.guideline_embeddings.query_chroma.query_rerankers import (
+    embed_query,
+    get_client,
+    load_embedder,
+)
 from lab.utils.streamlit_utils import password_gate
+
+
+# Initialize global client (keep cached for efficiency)
+@st.cache_resource
+def get_global_client():
+    """Get a cached Chroma client."""
+    return get_client(CHROMA_DIRPATH)
+
+# Get global client instance
+CHROMA_CLIENT = get_global_client()
 
 # Password protection - after imports are successful
 password_gate('Clinical Guideline Evidence Highlighter')
@@ -263,14 +280,22 @@ def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10
                 # Remove .pdf extension and use as filter
                 selected_pdf_name = pdf_filename.replace('.pdf', '')
             
+            # Load embedder, calculate query embedding, then clean up
+            embedder = load_embedder(BIENCODER)
+            query_embedding = embed_query(embedder, user_input.strip())
+            # Delete embedder and force garbage collection to free memory
+            del embedder
+            gc.collect()
+            
             evaluation_result = evaluate_claim_with_guidelines(
                 user_input=user_input.strip(),
+                client=CHROMA_CLIENT,
+                query_embedding=query_embedding,
                 top_k=TOP_K,
                 max_evidence_passages=max_evidence_passages,
                 print_evaluation=False,  # Don't print to console in streamlit
                 service_tier=st.session_state.service_tier,
-                pdf_name_filter=selected_pdf_name,
-                chroma_dir=CHROMA_DIRPATH
+                pdf_name_filter=selected_pdf_name
             )
         
         if not evaluation_result:

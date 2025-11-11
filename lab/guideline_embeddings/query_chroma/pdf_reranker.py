@@ -26,6 +26,7 @@ from query_chroma import (
 )
 from sentence_transformers import SentenceTransformer
 
+
 @dataclass
 class PDFStats:
     """Container for PDF-level stats (no final scoring)."""
@@ -58,8 +59,7 @@ class PDFReranker:
     
     def __init__(
         self, 
-        chroma_dir: str,
-        model_id: str = 'Qwen/Qwen3-Embedding-0.6B',
+        client: Any,
         k_expanded: int = 5,
         top_k_global_search: int = 50,
         top_k_discovery_threshold: int = 20,
@@ -67,23 +67,18 @@ class PDFReranker:
         """Initialize the reranker.
         
         Args:
-            chroma_dir: Path to Chroma database
-            model_id: Sentence transformer model ID
+            client: Pre-created Chroma client
             k_expanded: Number of top PDFs from expanded search
-            n_chunks: Number of chunks to retrieve per PDF
             top_k_global_search: Number of top pieces to retrieve globally for expanded list statistics
             top_k_discovery_threshold: Number of top pieces to use for PDF discovery
         """
-        self.chroma_dir = chroma_dir
-        self.model_id = model_id
+        self.client = client
         self.k_expanded = k_expanded
         self.top_k_global_search = top_k_global_search
         self.top_k_discovery_threshold = top_k_discovery_threshold
         
-        # Initialize components
-        self.client = get_client(self.chroma_dir)
+        # Initialize collections
         self.collections = self._get_collections_with_diagrams(self.client)
-        self.embedder = self._load_embedder_safe(self.model_id)
     
     def _get_collections_with_diagrams(self, client):
         """Get collections including diagrams collection."""
@@ -98,22 +93,6 @@ class PDFReranker:
             print(f"⚠️  Could not create/access diagrams collection: {e}")
             collections['diagrams'] = None
         return collections
-    
-    def _load_embedder_safe(self, model_id: str) -> SentenceTransformer:
-        """Load embedder with CPU fallback for memory issues."""
-        import torch
-        try:
-            # Try to load normally (will use GPU if available and if there's memory)
-            return load_embedder(model_id)
-        except (RuntimeError, torch.cuda.OutOfMemoryError) as e:
-            if "CUDA" in str(e) or "out of memory" in str(e).lower():
-                print(f"⚠️  CUDA memory issue, falling back to CPU: {e}")
-                # Force CPU usage
-                import os
-                os.environ['CUDA_VISIBLE_DEVICES'] = ''
-                return SentenceTransformer(model_id, device='cpu')
-            else:
-                raise e
     
     def _distance_to_similarity(self, distance: float) -> float:
         """Convert cosine distance to similarity score."""
@@ -154,7 +133,7 @@ class PDFReranker:
         
         return [(v - min_val) / (max_val - min_val) for v in values]
     
-    def full_text_search(self, query: str) -> List[Tuple[str, str, float]]:
+    def full_text_search(self, query: str, query_embedding: List[float]) -> List[Tuple[str, str, float]]:
         """Step 1: Search expanded collection with dynamic candidate selection based on score drop-offs.
         
         Strategy:
@@ -168,8 +147,6 @@ class PDFReranker:
             List of (pdf_id, title, similarity_score) tuples
         """
         print(f"🔹 Step 1: Dynamic expanded search (adaptive candidate selection)")
-        
-        query_embedding = embed_query(self.embedder, query)
         
         # Search expanded collection for top 10 results
         results = search_one_section(
@@ -275,7 +252,7 @@ class PDFReranker:
 
         return selected
 
-    def chunk_search(self, query: str, candidates: List[Tuple[str, str, float]]) -> Dict[str, Dict[str, Any]]:
+    def chunk_search(self, query: str, query_embedding: List[float], candidates: List[Tuple[str, str, float]]) -> Dict[str, Dict[str, Any]]:
         """Step 2: Search chunks, tables, and diagrams globally to find best pieces and discover new PDFs.
         
         Strategy:
@@ -289,8 +266,6 @@ class PDFReranker:
             Dict mapping pdf_id to chunk metrics
         """
         print(f"\n🔹 Step 2: Global multi-collection search (top {self.top_k_discovery_threshold} pieces for discovery, {self.top_k_global_search} for expanded list stats)")
-        
-        query_embedding = embed_query(self.embedder, query)
         
         # Step 1: Get top pieces globally across all collections
         all_global_hits = []
@@ -520,11 +495,12 @@ class PDFReranker:
         stats.sort(key=lambda s: (s.combined_score, s.num_hits_in_expanded_list, s.avg_chunk_score), reverse=True)
         return stats
     
-    def rerank(self, query: str) -> List[PDFStats]:
+    def rerank(self, query: str, query_embedding: List[float]) -> List[PDFStats]:
         """Main reranking pipeline.
         
         Args:
             query: User query string
+            query_embedding: Pre-computed query embedding
             
         Returns:
             List of PDFStats sorted by relevance
@@ -534,14 +510,14 @@ class PDFReranker:
         print(f"🔧 Config: K_expanded={self.k_expanded}, top_k_discovery_threshold={self.top_k_discovery_threshold}, Global_search={self.top_k_global_search}, Discovery={self.top_k_discovery_threshold}")
         
         # Step 1: Expanded Full text search
-        candidates = self.full_text_search(query)
+        candidates = self.full_text_search(query, query_embedding)
         
         if not candidates:
             print("❌ No candidates found in expanded search")
             return []
         
         # Step 2: Chunk search
-        chunk_metrics = self.chunk_search(query, candidates)
+        chunk_metrics = self.chunk_search(query, query_embedding, candidates)
         
         # Steps 3-4: Normalize and score
         final_results = self.build_stats(chunk_metrics)
@@ -580,8 +556,8 @@ def print_results(results: List['PDFStats'], query: str):
 
 def rerank_pdfs_by_relevance(
     query: str,
-    chroma_dir: str ,
-    model_id: str = "Qwen/Qwen3-Embedding-0.6B",
+    query_embedding: List[float],
+    client: Any,
     k_expanded: int = 5,
     top_k_global_search: int = 50,
     top_k_discovery_threshold: int = 20,
@@ -592,13 +568,11 @@ def rerank_pdfs_by_relevance(
     
     Args:
         query: Search query string
+        query_embedding: Pre-computed query embedding
+        client: Pre-created Chroma client
         k_expanded: Number of top PDFs from expanded search (default: 5)
-        top_k_discovery_threshold: Number of chunks to retrieve per PDF (default: 20)
         top_k_global_search: Number of top pieces to retrieve globally for expanded list statistics (default: 50)
         top_k_discovery_threshold: Number of top pieces to use for PDF discovery (default: 20)
-        chroma_dir: Chroma database directory
-        model_id: Sentence transformer model ID
-        save_results: Whether to save results to JSON and CSV files
         print_output: Whether to print results to console (default: True)
         
     Returns:
@@ -609,8 +583,7 @@ def rerank_pdfs_by_relevance(
     """
     # Create reranker
     reranker = PDFReranker(
-        chroma_dir=chroma_dir,
-        model_id=model_id,
+        client=client,
         k_expanded=k_expanded,
         top_k_global_search=top_k_global_search,
         top_k_discovery_threshold=top_k_discovery_threshold
@@ -618,7 +591,7 @@ def rerank_pdfs_by_relevance(
     
     # Run reranking
     try:
-        results = reranker.rerank(query)
+        results = reranker.rerank(query, query_embedding)
         
         # Display results if requested
         if print_output:
@@ -639,23 +612,26 @@ if __name__ == "__main__":
     REPO_PATH = os.getenv("REPO_PATH", "../../")
     
     # Default parameters - configure these as needed
-    query = """The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
-"""
-    # query = "Treatment of Her2 positive breast cancer in elder woman"
+    query = "Treatment of Her2 positive breast cancer in elder woman"
     k_expanded = 5
     print_output = True
     
     CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/chroma_db"
     MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
     
+    # Initialize client and embedder
+    client = get_client(CHROMA_DIR)
+    embedder = load_embedder(MODEL_ID)
+    query_embedding = embed_query(embedder, query)
+    
     # Run the PDF reranker with the configured parameters
     results = rerank_pdfs_by_relevance(
         query=query,
+        query_embedding=query_embedding,
+        client=client,
         k_expanded=k_expanded,
         top_k_global_search=50,
         top_k_discovery_threshold=25,
-        chroma_dir=CHROMA_DIR,
-        model_id=MODEL_ID,
         print_output=print_output
     )
     

@@ -1,7 +1,7 @@
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import dotenv
 import openai
@@ -17,7 +17,12 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
 sys.path.append(parent_dir)
 
-from query_chroma.query_rerankers import rerank_guidelines
+from query_chroma.query_rerankers import (
+    embed_query,
+    get_client,
+    load_embedder,
+    rerank_guidelines,
+)
 from utils.prompts import (
     GUIDELINE_EVIDENCE_CHECKER_PROMPT,
     OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT,
@@ -111,10 +116,11 @@ def validate_json_response(response_text: str) -> Dict[str, Any]:
 
 def evaluate_claim_with_guidelines(
     user_input: str,
+    client: Optional[Any] = None,
+    query_embedding: Optional[List[float]] = None,
     ranked_passages: Optional[Dict[int, Dict[str, str]]] = None,
     query_params: Optional[Dict[str, Any]] = None,
-    pdf_name_filter: Optional[str] = None,
-    chroma_dir: Optional[str] = None,
+    pdf_name_filter: Optional[Union[str, List[str]]] = None,
     max_evidence_passages: int = 10,
     top_k: int = 50,
     min_representation: int = 3,
@@ -154,9 +160,11 @@ def evaluate_claim_with_guidelines(
         if print_evaluation:
             print("🔹 Retrieving evidence from clinical guidelines...")
         
-        # Set default query parameters
+        # Set default query parameters for rerank_guidelines
         default_params = {
             "query": user_input,
+            "query_embedding": query_embedding,
+            "client": client,
             "top_k": top_k,
             "pdf_name_filter": pdf_name_filter,
             "split_sentences": False,
@@ -169,7 +177,7 @@ def evaluate_claim_with_guidelines(
             default_params.update(query_params)
         
         # Call query_rerankers to get evidence
-        ranked_passages = rerank_guidelines(chroma_dir=chroma_dir, **default_params)
+        ranked_passages = rerank_guidelines(**default_params)
     
     if not ranked_passages:
         return {
@@ -303,14 +311,23 @@ if __name__ == "__main__":
     print("🧪 Testing Guideline Evidence Checker...")
     
     CHROMA_NAME = 'diagrams'
+    MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
 
     chroma_dir = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
+    
+    # Create client and embeddings
+    client = get_client(chroma_dir)
+    embedder = load_embedder(MODEL_ID)
+    query_embedding = embed_query(embedder, test_claim.strip())
 
     # Evaluate the claim
     result = evaluate_claim_with_guidelines(
         user_input=test_claim.strip(),
+        client=client,
+        query_embedding=query_embedding,
         chroma_dir=chroma_dir,
         max_evidence_passages=8,
+        model_id=MODEL_ID,
         print_evaluation=True
     )
     
