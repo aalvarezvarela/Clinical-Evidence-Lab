@@ -37,9 +37,35 @@ REPO_PATH = os.getenv('REPO_PATH')
 if REPO_PATH:
     sys.path.append(REPO_PATH)
 
-from docling_core.transforms.chunker.hierarchical_chunker import HierarchicalChunker
+class SimpleChunk:
+    """Simple chunk object to mimic the interface expected by the processing pipeline."""
+    def __init__(self, text, meta=None):
+        self.text = text
+        self.meta = meta or {}
 
-def robust_chunk_page(doc, chunker):
+class BasicTokenizerChunker:
+    def __init__(self, tokenizer, max_tokens=800, overlap=80):
+        assert 0 <= overlap < max_tokens
+        self.tok = tokenizer
+        self.max_tokens = max_tokens
+        self.overlap = overlap
+
+    def chunk(self, dl_doc):
+        # Get plain text from the page/document
+        text = dl_doc.export_text() if hasattr(dl_doc, "export_text") else getattr(dl_doc, "text", "")
+        text = (text or "").strip()
+        if not text:
+            return []
+        ids = self.tok.encode(text, add_special_tokens=False)
+        step = self.max_tokens - self.overlap
+        out = []
+        for start in range(0, len(ids), step):
+            end = min(start + self.max_tokens, len(ids))
+            piece = self.tok.decode(ids[start:end])
+            out.append(SimpleChunk(text=piece, meta=getattr(dl_doc, "meta", {})))
+        return out
+
+def robust_chunk_page(doc, chunker, fallback_chunker=None):
     """Attempts to chunk a document using the provided chunker.
 
     Returns:
@@ -49,9 +75,24 @@ def robust_chunk_page(doc, chunker):
         # Fast path
         return chunker.chunk(dl_doc=doc)
     except RecursionError:
-        # Fallback: hierarchical only, no tokenizer-based refinements
-        print(f"⚠️ RecursionError in chunking, falling back to HierarchicalChunker")
-        return HierarchicalChunker().chunk(dl_doc=doc)
+        # Fallback: basic tokenizer-based chunking
+        print(f"⚠️ RecursionError in chunking, falling back to BasicTokenizerChunker")
+        if fallback_chunker is None:
+            # Use a simple text splitting approach if no chunker available
+            text = doc.export_text() if hasattr(doc, "export_text") else getattr(doc, "text", "")
+            text = (text or "").strip()
+            if not text:
+                return []
+            # Simple word-based chunking as last resort
+            words = text.split()
+            chunk_size = 500  # words
+            chunks = []
+            for i in range(0, len(words), chunk_size):
+                chunk_text = " ".join(words[i:i + chunk_size])
+                chunks.append(SimpleChunk(text=chunk_text, meta=getattr(doc, "meta", {})))
+            return chunks
+        else:
+            return fallback_chunker.chunk(doc)
 
 def create_page_filtered_document(doc: DoclingDocument, page_number: int) -> DoclingDocument:
     """
@@ -187,6 +228,9 @@ def process_docling_to_embeddings(
         abbr_map=abbr_map
     )
     
+    # Create fallback chunker once to reuse in case of recursion errors
+    fallback_chunker = BasicTokenizerChunker(hf_tok.tokenizer, max_tokens=max_tokens, overlap=60)
+    
     # 4) Process chunks
     chunks_to_embed = []
     original_texts = []
@@ -198,7 +242,7 @@ def process_docling_to_embeddings(
         print(f"  Chunking page {page_num + 1}...")
         page_doc = docs[page_num]
 
-        page_chunks_iter = robust_chunk_page(doc=page_doc, chunker=chunker)
+        page_chunks_iter = robust_chunk_page(doc=page_doc, chunker=chunker, fallback_chunker=fallback_chunker)
         page_chunks = list(page_chunks_iter)
         
         for chunk in page_chunks:
