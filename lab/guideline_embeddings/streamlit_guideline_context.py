@@ -4,26 +4,31 @@ import sys
 import traceback
 from typing import Any, Dict, Optional
 
-import streamlit as st
-import streamlit.components.v1 as components
 from dotenv import load_dotenv
-from streamlit_pdf_viewer import pdf_viewer
 
 # Environment setup
 load_dotenv()
 REPO_PATH = os.getenv("REPO_PATH", "")
-if not REPO_PATH:
-    st.error("⚠️ REPO_PATH environment variable is not set. Please configure it to point to the Watson-Holmes-Lab repository root.")
-    st.stop()
+
 
 sys.path.append(REPO_PATH)
 
+import streamlit as st
+import streamlit.components.v1 as components
+from streamlit_pdf_viewer import pdf_viewer
 
-CHROMA_NAME = "diagrams"
-CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
+CHROMA_NAME = "nov25"
+# Updated path for the actual Chroma database used by the new system
+CHROMA_DB_PATH = f"{REPO_PATH}/data/clinical_embeddings/{CHROMA_NAME}/chroma_db/"
+GUIDELINES_DIR = f"{REPO_PATH}/data/clinical_guidelines"
 DEFAULT_PASSAGE_N = 12
 TOP_K = 60
 BIENCODER = "Qwen/Qwen3-Embedding-0.6B"
+
+from lab.guideline_embeddings.create_pdf_mapping import (
+    create_pdf_path_mapping,
+    get_pdf_names_from_chroma,
+)
 
 # Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
@@ -32,6 +37,9 @@ from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import
 from lab.guideline_embeddings.highlight_pdf.highlight_pdf_text import (
     extract_texts_from_evaluation_result,
     highlight_text_in_pdf_to_bytes,
+)
+from lab.guideline_embeddings.query_chroma.pdf_reranker import (
+    clinical_guidelines_context_retrieval,
 )
 from lab.guideline_embeddings.query_chroma.query_rerankers import (
     embed_query,
@@ -45,10 +53,28 @@ from lab.utils.streamlit_utils import password_gate
 @st.cache_resource
 def get_global_client():
     """Get a cached Chroma client."""
-    return get_client(CHROMA_DIRPATH)
+    return get_client(CHROMA_DB_PATH)
+
+@st.cache_data
+def generate_pdf_mapping():
+    """Generate PDF name to path mapping dynamically from Chroma database."""
+    try:
+        # Get PDF names from Chroma database
+        pdf_names = get_pdf_names_from_chroma(CHROMA_DB_PATH)
+        
+        # Create mapping to actual file paths
+        mapping = create_pdf_path_mapping(pdf_names, GUIDELINES_DIR)
+        
+        return mapping
+    except Exception as e:
+        st.error(f"Error generating PDF mapping: {e}")
+        return {}
 
 # Get global client instance
 CHROMA_CLIENT = get_global_client()
+
+# Generate PDF mapping dynamically
+PDF_NAME_TO_PATH_MAPPING = generate_pdf_mapping()
 
 # Password protection - after imports are successful
 password_gate('Clinical Guideline Evidence Highlighter')
@@ -65,45 +91,33 @@ st.markdown("Enter a clinical question or claim to find supporting evidence in g
 
 # Available PDF options - dynamically generated from folders
 def get_pdf_options():
-    """Generate PDF options dynamically from specified folders."""
-    import glob
-    
-    input_folders = [
-        f"{REPO_PATH}/data/clinical_guidelines/IDSA/",
-        f"{REPO_PATH}/data/clinical_guidelines/ASCO/", 
-        f"{REPO_PATH}/data/clinical_guidelines/NCCN/",
-        f"{REPO_PATH}/data/clinical_guidelines/Others/"
-    ]
-    
+    """Generate PDF options dynamically using the PDF mapping."""
     pdf_options = {}
     
-    for folder in input_folders:
-        if os.path.exists(folder):
-            folder_name = os.path.basename(folder.rstrip('/'))
-            folder_pdfs = glob.glob(os.path.join(folder, "*.pdf"))
-            
-            for pdf_path in folder_pdfs:
-                pdf_filename = os.path.basename(pdf_path)
-                # Remove .pdf extension and capitalize words
-                pdf_name = pdf_filename.replace('.pdf', '')
-                
-                # Capitalize each word properly
-                display_name_parts = []
-                for word in pdf_name.replace('_', ' ').replace('-', ' ').split():
-                    # Capitalize first letter of each word
-                    capitalized_word = word.capitalize()
-                    display_name_parts.append(capitalized_word)
-                
-                display_name = ' '.join(display_name_parts)
-                
-                # Add folder name in parentheses
-                full_display_name = f"{display_name} ({folder_name})"
-                
-                pdf_options[full_display_name] = pdf_path
+    # Use the dynamically generated PDF mapping
+    for pdf_name, pdf_path in PDF_NAME_TO_PATH_MAPPING.items():
+        # Get the immediate parent folder name (last folder containing the PDF)
+        folder_name = os.path.basename(os.path.dirname(pdf_path))
+        
+        # Capitalize each word properly for display
+        display_name_parts = []
+        for word in pdf_name.replace('_', ' ').replace('-', ' ').split():
+            # Capitalize first letter of each word
+            capitalized_word = word.capitalize()
+            display_name_parts.append(capitalized_word)
+        
+        display_name = ' '.join(display_name_parts)
+        
+        # Add folder name in parentheses
+        full_display_name = f"{display_name} ({folder_name})"
+        
+        pdf_options[full_display_name] = pdf_path
     
     return pdf_options
 
 PDF_OPTIONS = get_pdf_options()
+# Add "ALL" option at the beginning
+PDF_OPTIONS = {"🌟 ALL GUIDELINES (Search across all 86 PDFs in database)": "ALL", **PDF_OPTIONS}
 
 # Session state initialization
 if "evaluation_result" not in st.session_state:
@@ -211,11 +225,22 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
                 # Get page number with fallback
                 page_num = passage.get('page_number', 'Unknown')
                 category = passage.get('category', 'Unknown')
+                pdf_name = passage.get('pdf_name', 'Unknown')
                 
-                with st.expander(f"Passage {passage_id} (Page {page_num})"):
+                # Create expander title with PDF name for ALL mode
+                if pdf_name != 'Unknown' and pdf_name:
+                    expander_title = f"Passage {passage_id} - {pdf_name} (Page {page_num})"
+                else:
+                    expander_title = f"Passage {passage_id} (Page {page_num})"
+                
+                with st.expander(expander_title):
                     col_info, col_page = st.columns([3, 1])
                     
                     with col_info:
+                        # Show PDF name if available (for ALL mode)
+                        if pdf_name != 'Unknown' and pdf_name:
+                            st.write(f"**PDF:** {pdf_name}")
+                        
                         # Add visual indicator for diagram vs text
                         if category == 'diagram':
                             st.write(f"**Category:** 📊 {category.title()} (Red box)")
@@ -267,6 +292,57 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
     # Debug section
     with st.expander("🔧 Debug Information"):
         st.json(result.get('raw_response', 'No raw response available'))
+
+def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10) -> Optional[Dict[str, Any]]:
+    """Run analysis across all guidelines using clinical_guidelines_context_retrieval."""
+    try:
+        with st.spinner("🔍 Analyzing across all 86 clinical guidelines..."):
+            # Load embedder and calculate query embedding
+            embedder = load_embedder(BIENCODER)
+            query_embedding = embed_query(embedder, user_input.strip())
+            # Delete embedder and force garbage collection to free memory
+            del embedder
+            gc.collect()
+            
+            # Get the correct client for the new Chroma database
+            chroma_client = get_client(CHROMA_DB_PATH)
+            
+            # Use the clinical_guidelines_context_retrieval function
+            pdf_stats, detailed_results = clinical_guidelines_context_retrieval(
+                query=user_input.strip(),
+                query_embedding=query_embedding,
+                client=chroma_client,
+                top_n_pdfs=5,  # Get top 5 most relevant PDFs
+                detail_top_k=max_evidence_passages,
+                print_output=False
+            )
+            
+            if pdf_stats and detailed_results:
+                # Convert results to match the expected format for display
+                # Create a simplified result structure for the Streamlit interface
+                result = {
+                    'assessment_type': 'query',
+                    'evidence_support': 'supported',  # Will be determined by LLM analysis if needed
+                    'reason': f"Found evidence across {len(pdf_stats)} relevant clinical guidelines",
+                    'passage_ids_to_highlight': list(detailed_results.keys()),
+                    'ranked_passages': detailed_results,
+                    'raw_response': {
+                        'pdf_stats': [stat.to_dict() for stat in pdf_stats],
+                        'total_pdfs_analyzed': len(pdf_stats)
+                    }
+                }
+                
+                st.success(f"✅ Analysis completed - found {len(pdf_stats)} relevant guidelines with {len(detailed_results)} evidence passages")
+                return result
+            else:
+                st.error("❌ No results found from all guidelines analysis")
+                return None
+                
+    except Exception as e:
+        st.error(f"❌ All guidelines pipeline error: {str(e)}")
+        st.error("Full traceback:")
+        st.code(traceback.format_exc())
+        return None
 
 def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10) -> Optional[Dict[str, Any]]:
     """Run the complete pipeline and return results."""
@@ -397,18 +473,27 @@ with col_input:
         elif not st.session_state.selected_pdf_path:
             st.error("⚠️ Please select a PDF file")
         else:
-            # Run the pipeline
-            result = run_pipeline(user_input.strip(), st.session_state.selected_pdf_path, max_evidence_passages)
-            if result:
-                st.session_state.evaluation_result = result
+            # Check if ALL mode is selected
+            if st.session_state.selected_pdf_path == "ALL":
+                # Run analysis across all guidelines
+                result = run_all_guidelines_pipeline(user_input.strip(), max_evidence_passages)
+                if result:
+                    st.session_state.evaluation_result = result
+                    # Clear highlighted PDF bytes since we can't highlight across multiple PDFs
+                    st.session_state.highlighted_pdf_bytes = None
+            else:
+                # Run single PDF pipeline
+                result = run_pipeline(user_input.strip(), st.session_state.selected_pdf_path, max_evidence_passages)
+                if result:
+                    st.session_state.evaluation_result = result
     
     # Display results
     if st.session_state.evaluation_result:
         st.markdown("---")
         format_evaluation_result(st.session_state.evaluation_result)
         
-        # Show highlighted PDF download if available
-        if st.session_state.highlighted_pdf_bytes:
+        # Show highlighted PDF download if available (only for single PDF mode)
+        if st.session_state.highlighted_pdf_bytes and st.session_state.selected_pdf_path != "ALL":
             st.markdown("---")
             st.subheader("🖍️ Download Highlighted PDF")
             
@@ -428,6 +513,10 @@ with col_input:
                 
             except Exception as e:
                 st.error(f"Error preparing highlighted PDF download: {e}")
+        
+        elif st.session_state.selected_pdf_path == "ALL" and st.session_state.evaluation_result:
+            st.markdown("---")
+            st.info("💡 **ALL Guidelines Mode**: Results span multiple PDFs. Individual PDF highlighting is not available in this mode, but you can see which specific guidelines contain relevant evidence in the passages above.")
 
 # Left column: PDF selection and viewer (process AFTER right column so it sees updated state)
 with col_pdf:
@@ -453,18 +542,65 @@ with col_pdf:
         help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
     )
     
-    # Decide which PDF to show - always show highlighted when available
+    # Handle PDF display based on selection
     base_pdf_path = PDF_OPTIONS[selected_pdf_name]
-    highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
-    if highlighted_bytes and isinstance(highlighted_bytes, bytes):
-        pdf_bytes_to_show = highlighted_bytes
-        st.caption("📄 Showing highlighted PDF")
-    else:
-        pdf_bytes_to_show = get_pdf_bytes(base_pdf_path)
-        st.caption("📄 Showing original PDF")
     
-    # Always use PDF viewer
-    display_pdf_embed_bytes(pdf_bytes_to_show, st.container(), height=1800)
+    if base_pdf_path == "ALL":
+        # Show information about ALL mode instead of a PDF viewer
+        st.info("🌟 **ALL GUIDELINES MODE SELECTED**")
+        st.write("You've selected to search across all 86 clinical guidelines in the database.")
+        st.write("When you run the analysis, the system will:")
+        st.write("- 🔍 Search across all guidelines simultaneously")
+        st.write("- 📊 Rank the most relevant guidelines")  
+        st.write("- 📋 Extract the best evidence passages from relevant guidelines")
+        st.write("- 🎯 Provide comprehensive results from multiple sources")
+        
+        # Show some stats about available guidelines
+        st.markdown("### 📚 Available Guidelines Overview")
+        
+        # Count guidelines by folder dynamically
+        folder_counts = {}
+        for path in PDF_NAME_TO_PATH_MAPPING.values():
+            folder_name = os.path.basename(os.path.dirname(path))
+            folder_counts[folder_name] = folder_counts.get(folder_name, 0) + 1
+        
+        # Sort by count (descending) for better display
+        sorted_folders = sorted(folder_counts.items(), key=lambda x: x[1], reverse=True)
+        
+        # Display total first
+        st.metric("Total PDFs", len(PDF_NAME_TO_PATH_MAPPING))
+        
+        # Create columns for the top categories
+        if len(sorted_folders) > 0:
+            min_col_pdf = 10
+            # Show top categories in columns
+            cols = st.columns(min(min_col_pdf, len(sorted_folders)))
+            for i, (folder_name, count) in enumerate(sorted_folders[:min_col_pdf]):
+                with cols[i]:
+                    st.metric(f"{folder_name} Guidelines", count)
+            
+            # If there are more than 4 categories, show the rest in a compact format
+            if len(sorted_folders) > min_col_pdf:
+                st.write("**Other Categories:**")
+                other_categories = []
+                for folder_name, count in sorted_folders[min_col_pdf:]:
+                    other_categories.append(f"{folder_name} ({count})")
+                st.write(" • ".join(other_categories))
+            
+        st.write("💡 **Tip**: This mode is perfect for comprehensive clinical questions that might span multiple specialties or guidelines.")
+        
+    else:
+        # Show single PDF as before
+        highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
+        if highlighted_bytes and isinstance(highlighted_bytes, bytes):
+            pdf_bytes_to_show = highlighted_bytes
+            st.caption("📄 Showing highlighted PDF")
+        else:
+            pdf_bytes_to_show = get_pdf_bytes(base_pdf_path)
+            st.caption("📄 Showing original PDF")
+        
+        # Always use PDF viewer for single PDF mode
+        display_pdf_embed_bytes(pdf_bytes_to_show, st.container(), height=1800)
 
 # Footer
 st.markdown("---")
