@@ -557,27 +557,38 @@ def main(pdf_path: str, output_folder: str):
 if __name__ == "__main__":
     import glob
 
-    # Define input and output directories
-    input_folders = [
-        f"{REPO_PATH}/data/clinical_guidelines/IDSA/",
-        f"{REPO_PATH}/data/clinical_guidelines/ASCO/", 
-        f"{REPO_PATH}/data/clinical_guidelines/NCCN/",
-        f"{REPO_PATH}/data/clinical_guidelines/Others/"  # Root folder for other PDFs like diabetes.pdf
-    ]
-    
+    # Define input directory - All Guidelines folder
+    all_guidelines_path = f"{REPO_PATH}/data/clinical_guidelines/All Guidelines/"
     output_path = f'{REPO_PATH}/data/clinical_embeddings/nov25/'
     
     # Ensure output directory exists
     Path(output_path).mkdir(parents=True, exist_ok=True)
     
-    # Collect all PDF files from input folders
+    # Collect first PDF from each subfolder in All Guidelines
     pdf_files = []
-    for folder in input_folders:
-        if os.path.exists(folder):
-            folder_pdfs = glob.glob(os.path.join(folder, "*.pdf"))
-            pdf_files.extend(folder_pdfs)
+    if os.path.exists(all_guidelines_path):
+        # Get all subdirectories in All Guidelines
+        subfolders = [f for f in os.listdir(all_guidelines_path) 
+                     if os.path.isdir(os.path.join(all_guidelines_path, f))]
+        
+        print(f"Found {len(subfolders)} subfolders in All Guidelines/")
+        
+        for subfolder in subfolders:
+            subfolder_path = os.path.join(all_guidelines_path, subfolder)
+            # Get all PDFs in this subfolder
+            folder_pdfs = glob.glob(os.path.join(subfolder_path, "*.pdf"))
+            
+            if folder_pdfs:
+                # Take only the first PDF from this folder
+                first_pdf = folder_pdfs[0]
+                pdf_files.append(first_pdf)
+                print(f"📁 {subfolder}: Selected {os.path.basename(first_pdf)} (skipping {len(folder_pdfs)-1} other PDFs)")
+            else:
+                print(f"📁 {subfolder}: No PDFs found")
+    else:
+        print(f"⚠️ All Guidelines directory not found: {all_guidelines_path}")
     
-    print(f"Found {len(pdf_files)} PDF files to process")
+    print(f"\nFound {len(pdf_files)} PDF files to process (1 per subfolder)")
     
     # Process each PDF file
     processed_count = 0

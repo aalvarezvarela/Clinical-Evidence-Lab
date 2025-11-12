@@ -10,7 +10,7 @@ The goal is to identify which PDFs are most relevant overall, not just the best 
 """
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -24,7 +24,9 @@ from query_chroma import (
     load_embedder,
     search_one_section,
 )
-from sentence_transformers import SentenceTransformer
+
+from query_rerankers import rerank_guidelines
+
 
 
 @dataclass
@@ -133,7 +135,7 @@ class PDFReranker:
         
         return [(v - min_val) / (max_val - min_val) for v in values]
     
-    def full_text_search(self, query: str, query_embedding: List[float]) -> List[Tuple[str, str, float]]:
+    def full_text_search(self, query_embedding: List[float]) -> List[Tuple[str, str, float]]:
         """Step 1: Search expanded collection with dynamic candidate selection based on score drop-offs.
         
         Strategy:
@@ -495,8 +497,8 @@ class PDFReranker:
         stats.sort(key=lambda s: (s.combined_score, s.num_hits_in_expanded_list, s.avg_chunk_score), reverse=True)
         return stats
     
-    def rerank(self, query: str, query_embedding: List[float]) -> List[PDFStats]:
-        """Main reranking pipeline.
+    def document_rerank(self, query: str, query_embedding: List[float]) -> List[PDFStats]:
+        """Main document-level reranking pipeline.
         
         Args:
             query: User query string
@@ -510,7 +512,7 @@ class PDFReranker:
         print(f"🔧 Config: K_expanded={self.k_expanded}, top_k_discovery_threshold={self.top_k_discovery_threshold}, Global_search={self.top_k_global_search}, Discovery={self.top_k_discovery_threshold}")
         
         # Step 1: Expanded Full text search
-        candidates = self.full_text_search(query, query_embedding)
+        candidates = self.full_text_search(query_embedding)
         
         if not candidates:
             print("❌ No candidates found in expanded search")
@@ -523,7 +525,6 @@ class PDFReranker:
         final_results = self.build_stats(chunk_metrics)
                 
         return final_results
-    
     
 
 def print_results(results: List['PDFStats'], query: str):
@@ -554,7 +555,109 @@ def print_results(results: List['PDFStats'], query: str):
 
 
 
-def rerank_pdfs_by_relevance(
+def clinical_guidelines_context_retrieval(
+    query: str,
+    query_embedding: List[float],
+    client: Any,
+    top_n_pdfs: int = 5,
+    detail_top_k: int = 20,
+    k_expanded: int = 5,
+    top_k_global_search: int = 50,
+    top_k_discovery_threshold: int = 20,
+    split_sentences: bool = False,
+    reranker_device: str = 'cuda',
+    reranker_model: str = 'ncbi/MedCPT-Cross-Encoder',
+    print_output: bool = True,
+    top_k_tables: Optional[int] = None,
+    top_k_chunks: Optional[int] = None,
+    top_k_diagrams: Optional[int] = None,
+    min_representation: int = 2
+) -> Tuple[List[PDFStats], Dict[int, Dict[str, str]]]:
+    """
+    Clinical guidelines context retrieval: two-stage process for finding relevant clinical guidelines.
+    
+    First finds the most relevant clinical guideline PDFs using document-level reranking,
+    then retrieves detailed passages (chunks, tables, diagrams) from those selected PDFs.
+    
+    Args:
+        query: Clinical query string
+        query_embedding: Pre-computed query embedding
+        client: Pre-created Chroma client
+        top_n_pdfs: Number of top PDFs to use for detailed search (default: 3)
+        detail_top_k: Number of detailed results to return from selected PDFs (default: 20)
+        k_expanded: Number of top PDFs from expanded search (default: 5)
+        top_k_global_search: Number of top pieces to retrieve globally (default: 50)
+        top_k_discovery_threshold: Number of top pieces for PDF discovery (default: 20)
+        split_sentences: Whether to split chunks into sentences for reranking
+        reranker_device: Device for reranker ('cuda' or 'cpu')
+        reranker_model: Reranker model name
+        print_output: Whether to print results to console (default: True)
+        top_k_tables: Number of tables to retrieve (defaults to detail_top_k)
+        top_k_chunks: Number of chunks to retrieve (defaults to detail_top_k)
+        top_k_diagrams: Number of diagrams to retrieve (defaults to detail_top_k)
+        min_representation: Minimum representation for each content type
+        
+    Returns:
+        Tuple of (PDF stats list, detailed results dict)
+        
+    Raises:
+        Exception: If context retrieval fails
+    """
+    
+    # Stage 1: Document-level PDF reranking
+    try:
+        pdf_stats = document_level_pdf_rerank(
+            query=query,
+            query_embedding=query_embedding,
+            client=client,
+            k_expanded=k_expanded,
+            top_k_global_search=top_k_global_search,
+            top_k_discovery_threshold=top_k_discovery_threshold,
+            print_output=print_output
+        )
+        
+        if not pdf_stats:
+            print("❌ No relevant guidelines found in stage 1")
+            return [], {}
+        
+        # Extract top N PDF IDs for filtering
+        top_pdf_ids = [stat.pdf_id for stat in pdf_stats[:top_n_pdfs]]
+        
+        print(f"\n🎯 Stage 1 Results - Top {len(top_pdf_ids)} clinical guidelines selected:")
+        for i, stat in enumerate(pdf_stats[:top_n_pdfs], 1):
+            print(f"   {i}. {stat.pdf_id} (combined_score: {stat.combined_score:.4f}, expanded: {stat.expanded_score:.4f})")
+        
+        # Stage 2: Detailed search within selected PDFs
+        print(f"\n🔍 Stage 2: Detailed search within selected guidelines...")
+        detailed_results = rerank_guidelines(
+            query=query,
+            query_embedding=query_embedding,
+            client=client,
+            top_k=detail_top_k,
+            pdf_name_filter=top_pdf_ids,  # Use discovered PDFs as filter
+            split_sentences=split_sentences,
+            reranker_device=reranker_device,
+            reranker_model=reranker_model,
+            print_results=print_output,
+            top_k_tables=top_k_tables,
+            top_k_chunks=top_k_chunks,
+            top_k_diagrams=top_k_diagrams,
+            min_representation=min_representation
+        )
+        
+        print(f"\n✅ Clinical guidelines context retrieval completed:")
+        print(f"   📄 Found {len(pdf_stats)} total guidelines, selected top {len(top_pdf_ids)}")
+        print(f"   📝 Retrieved {len(detailed_results)} detailed passages from selected guidelines")
+        
+        return pdf_stats, detailed_results
+        
+    except Exception as e:
+        if print_output:
+            print(f"❌ Clinical guidelines context retrieval failed: {e}")
+        raise e
+
+
+def document_level_pdf_rerank(
     query: str,
     query_embedding: List[float],
     client: Any,
@@ -564,7 +667,7 @@ def rerank_pdfs_by_relevance(
     print_output: bool = True
 ) -> List[PDFStats]:
     """
-    Re-rank PDFs at document level using expanded + chunk evidence.
+    Document-level PDF reranking using expanded embeddings and chunk evidence.
     
     Args:
         query: Search query string
@@ -591,7 +694,7 @@ def rerank_pdfs_by_relevance(
     
     # Run reranking
     try:
-        results = reranker.rerank(query, query_embedding)
+        results = reranker.document_rerank(query, query_embedding)
         
         # Display results if requested
         if print_output:
@@ -604,7 +707,6 @@ def rerank_pdfs_by_relevance(
             print(f"❌ Error during reranking: {e}")
         raise e
 
-
 if __name__ == "__main__":
     import dotenv
     dotenv.load_dotenv()
@@ -616,16 +718,20 @@ if __name__ == "__main__":
     k_expanded = 5
     print_output = True
     
-    CHROMA_DIR = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/chroma_db"
+    CHROMA_DIR = f"{REPO_PATH}/data/clinical_embeddings/nov25/chroma_db/"
     MODEL_ID = "Qwen/Qwen3-Embedding-0.6B"
     
     # Initialize client and embedder
     client = get_client(CHROMA_DIR)
-    embedder = load_embedder(MODEL_ID)
+    embedder = load_embedder(MODEL_ID, to_cuda=False)
     query_embedding = embed_query(embedder, query)
     
-    # Run the PDF reranker with the configured parameters
-    results = rerank_pdfs_by_relevance(
+    # Example 1: Original PDF-only reranking
+    print("=" * 100)
+    print("EXAMPLE 1: PDF-Level Reranking Only")
+    print("=" * 100)
+    
+    pdf_results = document_level_pdf_rerank(
         query=query,
         query_embedding=query_embedding,
         client=client,
@@ -635,5 +741,27 @@ if __name__ == "__main__":
         print_output=print_output
     )
     
-    print(f"\n✅ Reranking completed successfully with {len(results)} results")
+    print(f"\n✅ PDF reranking completed with {len(pdf_results)} results")
+    
+    # Example 2: Clinical guidelines context retrieval (PDF + detailed passages)
+    print("\n" + "=" * 100)
+    print("EXAMPLE 2: Clinical Guidelines Context Retrieval")
+    print("=" * 100)
+    
+    pdf_stats, detailed_results = clinical_guidelines_context_retrieval(
+        query=query,
+        query_embedding=query_embedding,
+        client=client,
+        top_n_pdfs=5,  # Use top 5 PDFs for detailed search
+        detail_top_k=60,  # Get 15 detailed passages
+        k_expanded=k_expanded,
+        top_k_global_search=50,
+        top_k_discovery_threshold=25,
+        reranker_model='ncbi/MedCPT-Cross-Encoder',
+        print_output=print_output
+    )
+    
+    print(f"\n✅ Clinical guidelines context retrieval completed:")
+    print(f"   📄 PDF stats: {len(pdf_stats)} PDFs")
+    print(f"   📝 Detailed results: {len(detailed_results)} passages")
     

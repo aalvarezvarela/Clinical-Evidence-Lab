@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Union
 
 import chromadb
 from chromadb.config import Settings
+from tqdm import tqdm
 
 
 # ---------------------
@@ -89,6 +90,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
             documents=chunk_texts,
             metadatas=metas,
         )
+        tqdm.write(f"    📝 Added {len(chunk_texts)} chunks")
 
     # --- Tables ---
     table_texts = payload["tables"]["texts"]
@@ -117,6 +119,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
             documents=table_texts,
             metadatas=metas,
         )
+        tqdm.write(f"    📊 Added {len(table_texts)} tables")
 
     # --- Diagrams ---
     diagram_texts = payload.get("diagrams", {}).get("texts", [])
@@ -165,6 +168,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
             documents=diagram_texts,
             metadatas=metas,
         )
+        tqdm.write(f"    🎨 Added {len(diagram_texts)} diagrams")
 
     # --- Expanded ---
     expanded_text = payload["expanded_text"]["text"]
@@ -178,6 +182,7 @@ def save_payload_to_chroma(payload: Dict[str, Any], client) -> Dict[str, Any]:
             documents=[expanded_text],
             metadatas=metas,
         )
+        tqdm.write(f"    📄 Added expanded text")
 
     return {"skipped": False, "pdf_name": pdf_name}
 
@@ -191,7 +196,13 @@ def build_chroma_from_pickles(pkl_folder: Union[str, Path], chroma_dir: str):
     pkl_folder = Path(pkl_folder)
     added, skipped = 0, 0
 
-    for pkl_file in sorted(pkl_folder.glob("*.pkl")):
+    # Get list of all pickle files
+    pkl_files = sorted(pkl_folder.glob("*.pkl"))
+    
+    print(f"🔄 Processing {len(pkl_files)} pickle files...")
+    
+    # Use tqdm for progress tracking
+    for pkl_file in tqdm(pkl_files, desc="Building Chroma DB", unit="files"):
         try:
             with open(pkl_file, "rb") as f:
                 payload = pickle.load(f)
@@ -199,15 +210,17 @@ def build_chroma_from_pickles(pkl_folder: Union[str, Path], chroma_dir: str):
             res = save_payload_to_chroma(payload, client)
             if res["skipped"]:
                 skipped += 1
+                tqdm.write(f"⏭️  Skipped '{res['pdf_name']}' (already exists)")
             else:
                 added += 1
-                print(f"✅ Added '{res['pdf_name']}' to Chroma")
+                tqdm.write(f"✅ Added '{res['pdf_name']}' to Chroma")
 
         except Exception as e:
-            print(f"❌ Error reading {pkl_file.name}: {e}")
+            tqdm.write(f"❌ Error reading {pkl_file.name}: {e}")
 
-    print(f"\nSummary: Added={added}, Skipped={skipped}")
-    print(f"Chroma path: {chroma_dir}")
+    print(f"\n🎉 Processing complete!")
+    print(f"📊 Summary: Added={added}, Skipped={skipped}, Total={len(pkl_files)}")
+    print(f"💾 Chroma path: {chroma_dir}")
 
 
 if __name__ == "__main__":
@@ -215,7 +228,7 @@ if __name__ == "__main__":
     dotenv.load_dotenv()
     REPO_PATH = os.getenv("REPO_PATH", "../../")
     # pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/second_try/"
-    pkl_folder = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/diagrams/"
+    pkl_folder = f"{REPO_PATH}/data/clinical_embeddings/nov25/"
     chroma_dir = f"{pkl_folder}/chroma_db/"
 
     build_chroma_from_pickles(pkl_folder, chroma_dir)

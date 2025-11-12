@@ -424,8 +424,6 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         print("-" * 80)
 
 
-
-
 def to_pos_text_category(
     data: Union[str, List[dict]],
     key_mode: str = "rank"  # "rank" -> 0..N-1 keys; "pdf_position" -> use metadata.position

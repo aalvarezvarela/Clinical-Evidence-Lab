@@ -1,0 +1,471 @@
+import gc
+import os
+import sys
+import traceback
+from typing import Any, Dict, Optional
+
+import streamlit as st
+import streamlit.components.v1 as components
+from dotenv import load_dotenv
+from streamlit_pdf_viewer import pdf_viewer
+
+# Environment setup
+load_dotenv()
+REPO_PATH = os.getenv("REPO_PATH", "")
+if not REPO_PATH:
+    st.error("⚠️ REPO_PATH environment variable is not set. Please configure it to point to the Watson-Holmes-Lab repository root.")
+    st.stop()
+
+sys.path.append(REPO_PATH)
+
+
+CHROMA_NAME = "diagrams"
+CHROMA_DIRPATH = f"{REPO_PATH}/data/clinical_guidelines/guideline_emb/{CHROMA_NAME}/chroma_db"
+DEFAULT_PASSAGE_N = 12
+TOP_K = 60
+BIENCODER = "Qwen/Qwen3-Embedding-0.6B"
+
+# Import required modules
+from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
+    evaluate_claim_with_guidelines,
+)
+from lab.guideline_embeddings.highlight_pdf.highlight_pdf_text import (
+    extract_texts_from_evaluation_result,
+    highlight_text_in_pdf_to_bytes,
+)
+from lab.guideline_embeddings.query_chroma.query_rerankers import (
+    embed_query,
+    get_client,
+    load_embedder,
+)
+from lab.utils.streamlit_utils import password_gate
+
+
+# Initialize global client (keep cached for efficiency)
+@st.cache_resource
+def get_global_client():
+    """Get a cached Chroma client."""
+    return get_client(CHROMA_DIRPATH)
+
+# Get global client instance
+CHROMA_CLIENT = get_global_client()
+
+# Password protection - after imports are successful
+password_gate('Clinical Guideline Evidence Highlighter')
+    
+# Page configuration
+st.set_page_config(
+    page_title="Clinical Guideline Evidence Highlighter - Text & Diagrams",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+st.title("🔬 Clinical Guideline Evidence Highlighter")
+st.markdown("Enter a clinical question or claim to find supporting evidence in guidelines and see highlighted PDF passages with text highlights and diagram annotations.")
+
+# Available PDF options - dynamically generated from folders
+def get_pdf_options():
+    """Generate PDF options dynamically from specified folders."""
+    import glob
+    
+    input_folders = [
+        f"{REPO_PATH}/data/clinical_guidelines/IDSA/",
+        f"{REPO_PATH}/data/clinical_guidelines/ASCO/", 
+        f"{REPO_PATH}/data/clinical_guidelines/NCCN/",
+        f"{REPO_PATH}/data/clinical_guidelines/Others/"
+    ]
+    
+    pdf_options = {}
+    
+    for folder in input_folders:
+        if os.path.exists(folder):
+            folder_name = os.path.basename(folder.rstrip('/'))
+            folder_pdfs = glob.glob(os.path.join(folder, "*.pdf"))
+            
+            for pdf_path in folder_pdfs:
+                pdf_filename = os.path.basename(pdf_path)
+                # Remove .pdf extension and capitalize words
+                pdf_name = pdf_filename.replace('.pdf', '')
+                
+                # Capitalize each word properly
+                display_name_parts = []
+                for word in pdf_name.replace('_', ' ').replace('-', ' ').split():
+                    # Capitalize first letter of each word
+                    capitalized_word = word.capitalize()
+                    display_name_parts.append(capitalized_word)
+                
+                display_name = ' '.join(display_name_parts)
+                
+                # Add folder name in parentheses
+                full_display_name = f"{display_name} ({folder_name})"
+                
+                pdf_options[full_display_name] = pdf_path
+    
+    return pdf_options
+
+PDF_OPTIONS = get_pdf_options()
+
+# Session state initialization
+if "evaluation_result" not in st.session_state:
+    st.session_state.evaluation_result = None
+if "highlighted_pdf_bytes" not in st.session_state:
+    st.session_state.highlighted_pdf_bytes = None
+if "selected_pdf_path" not in st.session_state:
+    st.session_state.selected_pdf_path = None
+if "prev_pdf_name" not in st.session_state:
+    st.session_state.prev_pdf_name = None
+if "service_tier" not in st.session_state:
+    st.session_state.service_tier = "flex"
+
+
+@st.cache_data
+def get_pdf_bytes(pdf_path: str) -> bytes:
+    """Cache PDF file reading."""
+    with open(pdf_path, "rb") as f:
+        return f.read()
+
+def display_pdf_embed(pdf_path: str, col, height: int = 900):
+    """Display PDF using Streamlit's native PDF viewer."""
+    with col:
+      
+        pdf_bytes = get_pdf_bytes(pdf_path)
+        
+        # Show download link first
+        st.download_button(
+            label="📥 Download PDF",
+            data=pdf_bytes,
+            file_name=os.path.basename(pdf_path),
+            mime="application/pdf"
+        )
+        
+        # Use Streamlit's PDF viewer - raise error if not available
+        
+        st.markdown("**PDF Viewer:**")
+        pdf_viewer(pdf_bytes, width=1400, height=height)
+
+def display_pdf_embed_bytes(pdf_bytes: bytes, col, height: int = 900):
+    """Display PDF from binary data using Streamlit's native PDF viewer."""
+    with col:
+        # Show download link first
+        st.download_button(
+            label="📥 Download PDF",
+            data=pdf_bytes,
+            file_name="guideline.pdf",
+            mime="application/pdf"
+        )
+        
+        # Use Streamlit's PDF viewer
+        st.markdown("**PDF Viewer:**")
+        pdf_viewer(pdf_bytes, width=1400, height=height)
+                    
+
+def format_evaluation_result(result: Dict[str, Any]) -> None:
+    """Format and display the evaluation result."""
+    st.subheader("📊 Evidence Assessment")
+    
+    # Main assessment metrics
+    col1, col2, col3 = st.columns(3)
+    
+    with col1:
+        assessment_type = result.get('assessment_type', 'unknown').title()
+        st.metric("Input Type", assessment_type)
+    
+    with col2:
+        evidence_support = result.get('evidence_support', 'unknown').replace('_', ' ').title()
+        
+        # Color code based on support level
+        if 'supported' in evidence_support.lower():
+            if 'not' in evidence_support.lower():
+                # Not Supported - Red
+                st.markdown(f'<div style="padding: 10px; border-radius: 5px; background-color: #ffebee; border-left: 4px solid #f44336;"><strong>Evidence Support</strong><br><span style="color: #d32f2f; font-size: 1.2em; font-weight: bold;">{evidence_support}</span></div>', unsafe_allow_html=True)
+            elif 'partially' in evidence_support.lower():
+                # Partially Supported - Orange
+                st.markdown(f'<div style="padding: 10px; border-radius: 5px; background-color: #fff3e0; border-left: 4px solid #ff9800;"><strong>Evidence Support</strong><br><span style="color: #f57c00; font-size: 1.2em; font-weight: bold;">{evidence_support}</span></div>', unsafe_allow_html=True)
+            else:
+                # Supported - Green
+                st.markdown(f'<div style="padding: 10px; border-radius: 5px; background-color: #e8f5e8; border-left: 4px solid #4caf50;"><strong>Evidence Support</strong><br><span style="color: #2e7d32; font-size: 1.2em; font-weight: bold;">{evidence_support}</span></div>', unsafe_allow_html=True)
+        else:
+            # Unknown/Other - Gray
+            st.metric("Evidence Support", evidence_support)
+    
+    with col3:
+        highlight_count = len(result.get('passage_ids_to_highlight', []))
+        st.metric("Highlighted Passages", highlight_count)
+    
+    # Detailed reasoning
+    st.subheader("💭 Reasoning")
+    reason = result.get('reason', 'No reasoning provided')
+    st.write(reason)
+    
+    # Supporting passages
+    passage_ids = result.get('passage_ids_to_highlight', [])
+    ranked_passages = result.get('ranked_passages', {})
+    
+    if passage_ids and ranked_passages:
+        st.subheader("📋 Supporting Evidence Passages")
+        
+        for passage_id in passage_ids:
+            if passage_id in ranked_passages:
+                passage = ranked_passages[passage_id]
+                
+                # Get page number with fallback
+                page_num = passage.get('page_number', 'Unknown')
+                category = passage.get('category', 'Unknown')
+                
+                with st.expander(f"Passage {passage_id} (Page {page_num})"):
+                    col_info, col_page = st.columns([3, 1])
+                    
+                    with col_info:
+                        # Add visual indicator for diagram vs text
+                        if category == 'diagram':
+                            st.write(f"**Category:** 📊 {category.title()} (Red box)")
+                        else:
+                            st.write(f"**Category:** 📝 {category.title()}")
+                        if page_num != 'Unknown':
+                            st.write(f"**Page:** {page_num}")
+                    
+                    with col_page:
+                        if page_num != 'Unknown':
+                            if category == 'diagram':
+                                st.error(f"📊 Page {page_num}")  # Red for diagrams
+                            else:
+                                st.info(f"📄 Page {page_num}")   # Blue for text
+                    
+                    # Display content based on category
+                    if category == 'diagram':
+                        # Show diagram description and coordinates
+                        text = passage.get('text', '')
+                        if text:
+                            st.write(f"**Diagram Description:** {text[:300]}{'...' if len(text) > 300 else ''}")
+                        
+                        # Show diagram metadata if available
+                        diagram_coords = passage.get('diagram_coordinates')
+                        diagram_area = passage.get('diagram_area')
+                        if diagram_coords:
+                            st.write(f"**Coordinates:** {diagram_coords}")
+                        if diagram_area:
+                            st.write(f"**Area:** {diagram_area:,.0f} pixels²")
+                    else:
+                        # Display text snippet for non-diagram content
+                        text = passage.get('text', passage.get('original_text', ''))
+                        if text:
+                            if len(text) > 500:
+                                st.write(f"**Text Preview:** {text[:500]}...")
+                                with st.expander("Show full text"):
+                                    st.write(text)
+                            else:
+                                st.write(f"**Text:** {text}")
+                        else:
+                            st.warning("No text content available for this passage")
+            else:
+                st.warning(f"⚠️ Passage ID {passage_id} not found in ranked passages")
+    elif passage_ids:
+        st.warning("⚠️ Passage IDs found but no ranked passages data available")
+    else:
+        st.info("ℹ️ No specific passages were highlighted for this query")
+    
+    # Debug section
+    with st.expander("🔧 Debug Information"):
+        st.json(result.get('raw_response', 'No raw response available'))
+
+def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10) -> Optional[Dict[str, Any]]:
+    """Run the complete pipeline and return results."""
+    try:
+        # Step 1: Evaluate claim with guidelines
+        with st.spinner("🔍 Analyzing claim against clinical guidelines..."):
+            # Extract PDF name from the selected PDF path for filtering
+            selected_pdf_name = None
+            if pdf_path:
+                pdf_filename = os.path.basename(pdf_path)
+                # Remove .pdf extension and use as filter
+                selected_pdf_name = pdf_filename.replace('.pdf', '')
+            
+            # Load embedder, calculate query embedding, then clean up
+            embedder = load_embedder(BIENCODER)
+            query_embedding = embed_query(embedder, user_input.strip())
+            # Delete embedder and force garbage collection to free memory
+            del embedder
+            gc.collect()
+            
+            evaluation_result = evaluate_claim_with_guidelines(
+                user_input=user_input.strip(),
+                client=CHROMA_CLIENT,
+                query_embedding=query_embedding,
+                top_k=TOP_K,
+                max_evidence_passages=max_evidence_passages,
+                print_evaluation=False,  # Don't print to console in streamlit
+                service_tier=st.session_state.service_tier,
+                pdf_name_filter=selected_pdf_name
+            )
+        
+        if not evaluation_result:
+            st.error("Failed to get evaluation result from guidelines")
+            return None
+        
+        # Step 2: Extract texts for highlighting
+        with st.spinner("📝 Extracting text passages for highlighting..."):
+            texts_to_highlight = extract_texts_from_evaluation_result(evaluation_result)
+        
+        # Check if evidence is not supported - skip highlighting if so
+        evidence_support = evaluation_result.get('evidence_support', '').lower()
+        if 'not_supported' in evidence_support or evidence_support == 'not supported':
+            st.info("ℹ️ Evidence is not supported - skipping PDF highlighting")
+            return evaluation_result
+        
+        if not texts_to_highlight:
+            st.warning("No texts identified for highlighting")
+            return evaluation_result
+        
+        # Step 3: Generate highlighted PDF
+        with st.spinner("🖍️ Creating highlighted PDF..."):
+            # Highlight the PDF and get binary data
+            highlighted_pdf_bytes, highlight_count = highlight_text_in_pdf_to_bytes(
+                input_pdf_path=pdf_path,
+                texts_to_highlight=texts_to_highlight,
+                case_sensitive=True,
+                whole_words=False,
+                fuzzy_fallback=True,
+                fuzzy_threshold=0.8,
+                character_limit=3
+            )
+            
+            if highlight_count > 0:
+                st.session_state.highlighted_pdf_bytes = highlighted_pdf_bytes
+                st.success(f"✅ Created {highlight_count} highlight annotations")
+                st.success("📖 The highlighted PDF is now shown in the viewer on the left!")
+                st.info("💡 Yellow highlights = text evidence, Red boxes = diagram evidence")
+            else:
+                st.warning("⚠️ No text passages could be highlighted in the PDF")
+        
+        return evaluation_result
+        
+    except Exception as e:
+        st.error(f"❌ Pipeline error: {str(e)}")
+        st.error("Full traceback:")
+        st.code(traceback.format_exc())
+        return None
+
+test_claim = '''
+The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
+    '''
+
+# Main layout: two columns
+col_pdf, col_input = st.columns([3, 2])
+
+# Right column: Input and results (process FIRST so PDF viewer sees updated state)
+with col_input:
+    st.subheader("🔎 Enter your question or claim")
+    
+    # User input
+    user_input = st.text_area(
+        "Clinical question or claim:",
+        value=test_claim.strip(),
+        height=120,
+        placeholder="Example: What is the recommended dosage regimen of liposomal amphotericin B for cutaneous leishmaniasis?",
+        help="Enter a clinical question or claim to evaluate against the selected guideline"
+    )
+    
+    # Analysis settings
+    st.subheader("⚙️ Analysis Settings")
+    
+    col_settings1, col_settings2 = st.columns(2)
+    
+    with col_settings1:
+        # Max evidence passages selection
+        max_evidence_passages = st.number_input(
+            "📋 Max Evidence Passages Send to LLM",
+            min_value=1,
+            max_value=20,
+            value=DEFAULT_PASSAGE_N,
+            step=1,
+            help="Number of top-ranked evidence passages that OpenAI will receive to evaluate whether your claim is supported or not. More passages = better context but higher cost and processing time."
+        )
+    
+    with col_settings2:
+        # Service tier from session state (set in left column)
+        st.write("**🔧 Service Tier:**")
+        st.write(f"`{st.session_state.service_tier}`")
+        st.caption("Change in PDF selection panel ←")
+    
+    # Run button
+    run_analysis = st.button("🚀 Run Analysis", type="primary", use_container_width=True)
+    
+    # Process input
+    if run_analysis:
+        if not user_input.strip():
+            st.error("⚠️ Please enter a question or claim to analyze")
+        elif not st.session_state.selected_pdf_path:
+            st.error("⚠️ Please select a PDF file")
+        else:
+            # Run the pipeline
+            result = run_pipeline(user_input.strip(), st.session_state.selected_pdf_path, max_evidence_passages)
+            if result:
+                st.session_state.evaluation_result = result
+    
+    # Display results
+    if st.session_state.evaluation_result:
+        st.markdown("---")
+        format_evaluation_result(st.session_state.evaluation_result)
+        
+        # Show highlighted PDF download if available
+        if st.session_state.highlighted_pdf_bytes:
+            st.markdown("---")
+            st.subheader("🖍️ Download Highlighted PDF")
+            
+            try:
+                selected_path = st.session_state.get("selected_pdf_path", "guideline.pdf")
+                base_name = os.path.basename(selected_path) if selected_path else "guideline.pdf"
+                
+                st.download_button(
+                    label="📥 Download Highlighted PDF",
+                    data=st.session_state.highlighted_pdf_bytes,
+                    file_name=f"highlighted_{base_name}",
+                    mime="application/pdf",
+                    use_container_width=True
+                )
+                
+                st.info("📖 Highlighted PDF is already shown in the embedded viewer on the left.")
+                
+            except Exception as e:
+                st.error(f"Error preparing highlighted PDF download: {e}")
+
+# Left column: PDF selection and viewer (process AFTER right column so it sees updated state)
+with col_pdf:
+    # PDF selection
+    selected_pdf_name = st.selectbox(
+        "🗂️ Select Clinical Guideline",
+        options=list(PDF_OPTIONS.keys()),
+        help="Choose a clinical guideline PDF to analyze"
+    )
+    
+    # Reset state if the selection changed
+    if selected_pdf_name != st.session_state.prev_pdf_name:
+        st.session_state.prev_pdf_name = selected_pdf_name
+        st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
+        st.session_state.highlighted_pdf_bytes = None
+        st.session_state.evaluation_result = None
+    
+    # Service tier selection
+    st.session_state.service_tier = st.selectbox(
+        "⚙️ Service Tier",
+        options=["flex", "default"],
+        index=0 if st.session_state.service_tier == "flex" else 1,
+        help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
+    )
+    
+    # Decide which PDF to show - always show highlighted when available
+    base_pdf_path = PDF_OPTIONS[selected_pdf_name]
+    highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
+    if highlighted_bytes and isinstance(highlighted_bytes, bytes):
+        pdf_bytes_to_show = highlighted_bytes
+        st.caption("📄 Showing highlighted PDF")
+    else:
+        pdf_bytes_to_show = get_pdf_bytes(base_pdf_path)
+        st.caption("📄 Showing original PDF")
+    
+    # Always use PDF viewer
+    display_pdf_embed_bytes(pdf_bytes_to_show, st.container(), height=1800)
+
+# Footer
+st.markdown("---")
+st.caption("🔬 Clinical Guideline Evidence Highlighter with Diagram Support - Watson Holmes Lab")

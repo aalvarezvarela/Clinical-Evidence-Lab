@@ -23,15 +23,17 @@ Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous le
 SECTION = "tables"        # options: "chunks", "tables", "expanded", "all"
 PDF_NAME_FILTER = None    # e.g. "Leishmaniasis" or None
 TOP_K = 5
+TO_CUDA = True            # Load model on GPU (True) or CPU (False)
 # ------------------------------------------------------------------------------
 
 
 SECTIONS = ("chunks", "tables", "expanded")
 
 
-def load_embedder(model_id: str) -> SentenceTransformer:
+def load_embedder(model_id: str, to_cuda: bool = True) -> SentenceTransformer:
     """Load the embedding model."""
-    return SentenceTransformer(model_id)
+    model = SentenceTransformer(model_id, device = 'cuda' if to_cuda else 'cpu')
+    return model
 
 
 def get_client(chroma_dir: str) -> Any:
@@ -128,17 +130,18 @@ def pretty_print(results: list[dict], query: str) -> None:
 
 
 
-def main(query: str = QUERY, section: str = SECTION, top_k: int = TOP_K, pdf_name_filter: Optional[str] = PDF_NAME_FILTER):
+def main(query: str = QUERY, section: str = SECTION, top_k: int = TOP_K, pdf_name_filter: Optional[str] = PDF_NAME_FILTER, to_cuda: bool = TO_CUDA):
     
     print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
     print(f"🔹 Model: {MODEL_ID}")
+    print(f"🔹 Device: {'CUDA' if to_cuda else 'CPU'}")
     print(f"🔹 Query: '{query}' | Section: {section}")
     if pdf_name_filter:
         print(f"🔹 PDF Filter: {pdf_name_filter}")
 
     client = get_client(CHROMA_DIR)
     cols = get_collections(client)
-    embedder = load_embedder(MODEL_ID)
+    embedder = load_embedder(MODEL_ID, to_cuda=to_cuda)
     q_emb = embed_query(embedder, query)
 
     if section == "all" or isinstance(section, list):
@@ -162,5 +165,6 @@ if __name__ == "__main__":
     section = SECTION  # "chunks", "tables", "expanded", or "all"
     top_k = TOP_K
     pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
+    to_cuda = TO_CUDA  # Load model on GPU (True) or CPU (False)
     
-    main(query=query, section=['chunks', 'tables'], top_k=top_k, pdf_name_filter=pdf_name_filter)
+    main(query=query, section=['chunks', 'tables'], top_k=top_k, pdf_name_filter=pdf_name_filter, to_cuda=to_cuda)
