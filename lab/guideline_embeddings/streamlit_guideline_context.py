@@ -1,4 +1,5 @@
 import gc
+import hashlib
 import os
 import sys
 import traceback
@@ -77,7 +78,7 @@ CHROMA_CLIENT = get_global_client()
 PDF_NAME_TO_PATH_MAPPING = generate_pdf_mapping()
 
 # Password protection - after imports are successful
-password_gate('Clinical Guideline Evidence Highlighter')
+# password_gate('Clinical Guideline Evidence Highlighter')
     
 # Page configuration
 st.set_page_config(
@@ -130,13 +131,53 @@ if "prev_pdf_name" not in st.session_state:
     st.session_state.prev_pdf_name = None
 if "service_tier" not in st.session_state:
     st.session_state.service_tier = "flex"
+if "result_pdfs" not in st.session_state:
+    st.session_state.result_pdfs = []
+if "current_result_pdf_index" not in st.session_state:
+    st.session_state.current_result_pdf_index = 0
+if "showing_result_pdf" not in st.session_state:
+    st.session_state.showing_result_pdf = False
 
+
+def extract_pdfs_from_results(evaluation_result: Dict[str, Any]) -> list:
+    """Extract unique PDF names from evaluation results."""
+    if not evaluation_result:
+        return []
+    
+    ranked_passages = evaluation_result.get('ranked_passages', {})
+    pdf_names = set()
+    
+    for passage_id, passage in ranked_passages.items():
+        pdf_name = passage.get('pdf_name')
+        if pdf_name and pdf_name != 'Unknown':
+            pdf_names.add(pdf_name)
+    
+    # Return as sorted list for consistent ordering
+    return sorted(list(pdf_names))
 
 @st.cache_data
 def get_pdf_bytes(pdf_path: str) -> bytes:
     """Cache PDF file reading."""
     with open(pdf_path, "rb") as f:
         return f.read()
+
+def _pdf_key(pdf_bytes: bytes) -> str:
+    """Stable key so the pdf_viewer refreshes when content changes"""
+    head = pdf_bytes[:4096] if isinstance(pdf_bytes, (bytes, bytearray)) else bytes(str(pdf_bytes), 'utf-8')
+    return "pdf_" + hashlib.md5(head).hexdigest() + f"_{len(pdf_bytes)}"
+
+def render_pdf_in_slot(slot, pdf_bytes: bytes, file_name: str, caption: str, height: int = 1800):
+    """Render PDF in a specific slot with stable key"""
+    with slot:
+        st.caption(caption)
+        st.download_button(
+            label="📥 Download PDF",
+            data=pdf_bytes,
+            file_name=file_name,
+            mime="application/pdf",
+            use_container_width=True,
+        )
+        pdf_viewer(pdf_bytes, width=1400, height=height, key=_pdf_key(pdf_bytes))
 
 def display_pdf_embed(pdf_path: str, col, height: int = 900):
     """Display PDF using Streamlit's native PDF viewer."""
@@ -425,8 +466,10 @@ test_claim = '''
 The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
     '''
 
-# Main layout: two columns
+# Main layout: two columns (create viewer slot FIRST so it sits top-left)
 col_pdf, col_input = st.columns([3, 2])
+with col_pdf:
+    viewer_slot = st.empty()     # <- reserved place at top-left for the PDF viewer
 
 # Right column: Input and results (process FIRST so PDF viewer sees updated state)
 with col_input:
@@ -473,6 +516,11 @@ with col_input:
         elif not st.session_state.selected_pdf_path:
             st.error("⚠️ Please select a PDF file")
         else:
+            # Reset result PDF state when running new analysis
+            st.session_state.result_pdfs = []
+            st.session_state.current_result_pdf_index = 0
+            st.session_state.showing_result_pdf = False
+            
             # Check if ALL mode is selected
             if st.session_state.selected_pdf_path == "ALL":
                 # Run analysis across all guidelines
@@ -490,7 +538,67 @@ with col_input:
     # Display results
     if st.session_state.evaluation_result:
         st.markdown("---")
+        
+        # Extract PDFs from results and set up switching
+        result_pdfs = extract_pdfs_from_results(st.session_state.evaluation_result)
+        if result_pdfs:
+            st.session_state.result_pdfs = result_pdfs
+
+            # Only auto-switch to result PDFs when user ran in ALL mode
+            if (
+                st.session_state.selected_pdf_path == "ALL"
+                and (not st.session_state.showing_result_pdf
+                     or st.session_state.current_result_pdf_index >= len(result_pdfs))
+            ):
+                st.session_state.current_result_pdf_index = 0
+                st.session_state.showing_result_pdf = True
+
         format_evaluation_result(st.session_state.evaluation_result)
+
+        # Add PDF switching UI only if more than one result PDF and we are in ALL mode
+        if len(result_pdfs) > 1 and st.session_state.selected_pdf_path == "ALL":
+            st.markdown("---")
+            st.subheader("📁 Switch Between Evidence PDFs")
+            st.write(f"Found evidence in {len(result_pdfs)} different guidelines. Click to view:")
+
+            cols = st.columns(min(len(result_pdfs), 4))
+            for i, pdf_name in enumerate(result_pdfs):
+                col_index = i % 4
+                with cols[col_index]:
+                    is_current = (i == st.session_state.current_result_pdf_index)
+                    button_type = "primary" if is_current else "secondary"
+                    
+                    if st.button(
+                        f"📄 {pdf_name[:20]}{'...' if len(pdf_name) > 20 else ''}", 
+                        key=f"pdf_switch_{i}",
+                        type=button_type,
+                        use_container_width=True
+                    ):
+                        st.session_state.current_result_pdf_index = i
+                        st.session_state.showing_result_pdf = True
+                        st.rerun()
+
+            if len(result_pdfs) > 4:
+                remaining_pdfs = result_pdfs[4:]
+                for i, pdf_name in enumerate(remaining_pdfs, start=4):
+                    row_cols = st.columns(4)
+                    col_index = i % 4
+                    with row_cols[col_index]:
+                        is_current = (i == st.session_state.current_result_pdf_index)
+                        button_type = "primary" if is_current else "secondary"
+                        
+                        if st.button(
+                            f"📄 {pdf_name[:20]}{'...' if len(pdf_name) > 20 else ''}", 
+                            key=f"pdf_switch_{i}",
+                            type=button_type,
+                            use_container_width=True
+                        ):
+                            st.session_state.current_result_pdf_index = i
+                            st.session_state.showing_result_pdf = True
+                            st.rerun()
+
+            current_pdf = result_pdfs[st.session_state.current_result_pdf_index]
+            st.info(f"Currently viewing: **{current_pdf}**")
         
         # Show highlighted PDF download if available (only for single PDF mode)
         if st.session_state.highlighted_pdf_bytes and st.session_state.selected_pdf_path != "ALL":
@@ -518,23 +626,95 @@ with col_input:
             st.markdown("---")
             st.info("💡 **ALL Guidelines Mode**: Results span multiple PDFs. Individual PDF highlighting is not available in this mode, but you can see which specific guidelines contain relevant evidence in the passages above.")
 
-# Left column: PDF selection and viewer (process AFTER right column so it sees updated state)
+# LEFT COLUMN — always draw the viewer at the very top-left
 with col_pdf:
-    # PDF selection
+    # Decide which PDF bytes to display
+    # Priority: highlighted (single-PDF runs) > result PDF (ALL mode) > selected/original
+    highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
+
+    # Figure out a base path now (needed for fallbacks)
+    selected_pdf_name = next(iter(PDF_OPTIONS)) if "prev_pdf_name" not in st.session_state else st.session_state.prev_pdf_name
+    base_pdf_path = PDF_OPTIONS.get(selected_pdf_name, None)
+
+    pdf_bytes_to_show = None
+    caption = "📄 Showing original PDF"
+    download_name = "guideline.pdf"
+
+    # PRIORITY 1: Highlighted PDF ALWAYS takes priority (even in ALL mode)
+    if highlighted_bytes and isinstance(highlighted_bytes, bytes):
+        pdf_bytes_to_show = highlighted_bytes
+        caption = "📄 Showing highlighted PDF"
+        # Use the currently selected file name if available
+        sel_path = st.session_state.get("selected_pdf_path", None)
+        download_name = f"highlighted_{os.path.basename(sel_path) if sel_path and sel_path != 'ALL' else 'guideline.pdf'}"
+
+    # PRIORITY 2: If no highlighted PDF, check for result PDF in ALL mode
+    elif (
+        st.session_state.get("selected_pdf_path") == "ALL"
+        and st.session_state.get("showing_result_pdf")
+        and st.session_state.get("result_pdfs")
+        and st.session_state.get("current_result_pdf_index", 0) < len(st.session_state["result_pdfs"])
+    ):
+        # Show the actively chosen evidence PDF (ALL mode)
+        current_result_pdf_name = st.session_state["result_pdfs"][st.session_state["current_result_pdf_index"]]
+        if current_result_pdf_name in PDF_NAME_TO_PATH_MAPPING:
+            result_path = PDF_NAME_TO_PATH_MAPPING[current_result_pdf_name]
+            pdf_bytes_to_show = get_pdf_bytes(result_path)
+            caption = f"📄 Showing result PDF: {current_result_pdf_name}"
+            download_name = os.path.basename(result_path)
+        else:
+            st.warning(f"⚠️ Could not find path for PDF: {current_result_pdf_name}")
+
+    # PRIORITY 3: If not in ALL mode, show the selected PDF
+    elif st.session_state.get("selected_pdf_path") != "ALL":
+        # Show the currently selected PDF (single PDF mode)
+        base_pdf_path = st.session_state.get("selected_pdf_path", base_pdf_path)
+        if base_pdf_path and base_pdf_path != "ALL":
+            pdf_bytes_to_show = get_pdf_bytes(base_pdf_path)
+            caption = "📄 Showing original PDF"
+            download_name = os.path.basename(base_pdf_path)
+
+    # PRIORITY 4: If in ALL mode but no results yet, don't show any PDF (will show info instead)
+
+    # Finally, RENDER at the top-left slot (always shows something)
+    if pdf_bytes_to_show:
+        render_pdf_in_slot(viewer_slot, pdf_bytes_to_show, download_name, caption, height=1800)
+    elif st.session_state.get("selected_pdf_path") == "ALL":
+        # Show ALL mode information in the viewer slot
+        with viewer_slot:
+            st.info("🌟 **ALL GUIDELINES MODE SELECTED**")
+            st.write("You've selected to search across all 86 clinical guidelines in the database.")
+            st.write("When you run the analysis, the system will:")
+            st.write("- 🔍 Search across all guidelines simultaneously")
+            st.write("- 📊 Rank the most relevant guidelines")  
+            st.write("- 📋 Extract the best evidence passages from relevant guidelines")
+            st.write("- 🎯 Provide comprehensive results from multiple sources")
+            st.write("💡 **Tip**: This mode is perfect for comprehensive clinical questions that might span multiple specialties or guidelines.")
+    else:
+        with viewer_slot:
+            st.error("No PDF available to display.")
+
+    # Below the viewer: selection UI (this order keeps the viewer on top-left)
     selected_pdf_name = st.selectbox(
         "🗂️ Select Clinical Guideline",
         options=list(PDF_OPTIONS.keys()),
-        help="Choose a clinical guideline PDF to analyze"
+        index=list(PDF_OPTIONS.keys()).index(st.session_state.get("prev_pdf_name", list(PDF_OPTIONS.keys())[0])) if st.session_state.get("prev_pdf_name") in PDF_OPTIONS else 0,
+        help="Choose a clinical guideline PDF to analyze",
+        key="pdf_selector"
     )
-    
-    # Reset state if the selection changed
-    if selected_pdf_name != st.session_state.prev_pdf_name:
+
+    # Update selection state (reset result/highlight when changing)
+    if selected_pdf_name != st.session_state.get("prev_pdf_name"):
         st.session_state.prev_pdf_name = selected_pdf_name
         st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
         st.session_state.highlighted_pdf_bytes = None
         st.session_state.evaluation_result = None
-    
-    # Service tier selection
+        st.session_state.result_pdfs = []
+        st.session_state.current_result_pdf_index = 0
+        st.session_state.showing_result_pdf = False
+        st.rerun()
+
+    # Service tier below selector
     st.session_state.service_tier = st.selectbox(
         "⚙️ Service Tier",
         options=["flex", "default"],
@@ -542,9 +722,8 @@ with col_pdf:
         help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
     )
     
-    # Handle PDF display based on selection
+    # Show detailed ALL mode information if ALL is selected
     base_pdf_path = PDF_OPTIONS[selected_pdf_name]
-    
     if base_pdf_path == "ALL":
         # Show information about ALL mode instead of a PDF viewer
         st.info("🌟 **ALL GUIDELINES MODE SELECTED**")
@@ -577,7 +756,7 @@ with col_pdf:
             cols = st.columns(min(min_col_pdf, len(sorted_folders)))
             for i, (folder_name, count) in enumerate(sorted_folders[:min_col_pdf]):
                 with cols[i]:
-                    st.metric(f"{folder_name} Guidelines", count)
+                    st.metric(f"{folder_name}:", count)
             
             # If there are more than 4 categories, show the rest in a compact format
             if len(sorted_folders) > min_col_pdf:
@@ -588,19 +767,6 @@ with col_pdf:
                 st.write(" • ".join(other_categories))
             
         st.write("💡 **Tip**: This mode is perfect for comprehensive clinical questions that might span multiple specialties or guidelines.")
-        
-    else:
-        # Show single PDF as before
-        highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
-        if highlighted_bytes and isinstance(highlighted_bytes, bytes):
-            pdf_bytes_to_show = highlighted_bytes
-            st.caption("📄 Showing highlighted PDF")
-        else:
-            pdf_bytes_to_show = get_pdf_bytes(base_pdf_path)
-            st.caption("📄 Showing original PDF")
-        
-        # Always use PDF viewer for single PDF mode
-        display_pdf_embed_bytes(pdf_bytes_to_show, st.container(), height=1800)
 
 # Footer
 st.markdown("---")

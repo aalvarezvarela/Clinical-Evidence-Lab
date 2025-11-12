@@ -134,16 +134,16 @@ def evaluate_claim_with_guidelines(
     
     Args:
         user_input: The clinical claim or question to evaluate
+        client: ChromaDB client instance
+        query_embedding: Pre-computed query embedding. If None, will be computed
         ranked_passages: Pre-retrieved ranked passages. If None, will call query_rerankers
         query_params: Parameters for query_rerankers.py if ranked_passages is None
         pdf_name_filter: Filter to limit search to specific PDF files
-        chroma_dir: Path to the Chroma database directory
         max_evidence_passages: Maximum number of evidence passages to send to the model
         top_k: Number of top results to retrieve from ChromaDB for reranking
         min_representation: Minimum number of tables/diagrams to ensure representation
         inference_model: OpenAI model to use for evaluation
         temperature: Temperature for model generation (lower = more deterministic)
-        service_tier: OpenAI service tier ("default" or "flex")
         print_evaluation: Whether to print the evaluation process
         
     Returns:
@@ -153,6 +153,7 @@ def evaluate_claim_with_guidelines(
         - reason: Detailed explanation
         - passage_ids_to_highlight: List of passage IDs that justify the conclusion
         - raw_response: The raw model response (for debugging)
+        - ranked_passages: The ranked passages used for evaluation
     """
     
     # Get evidence passages if not provided
@@ -325,9 +326,7 @@ if __name__ == "__main__":
         user_input=test_claim.strip(),
         client=client,
         query_embedding=query_embedding,
-        chroma_dir=chroma_dir,
         max_evidence_passages=8,
-        model_id=MODEL_ID,
         print_evaluation=True
     )
     
