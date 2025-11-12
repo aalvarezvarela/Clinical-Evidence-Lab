@@ -37,6 +37,22 @@ REPO_PATH = os.getenv('REPO_PATH')
 if REPO_PATH:
     sys.path.append(REPO_PATH)
 
+from docling_core.transforms.chunker.hierarchical_chunker import HierarchicalChunker
+
+def robust_chunk_page(doc, chunker):
+    """Attempts to chunk a document using the provided chunker.
+
+    Returns:
+        Iterator[BaseChunk]: iterator over extracted chunks
+    """
+    try:
+        # Fast path
+        return chunker.chunk(dl_doc=doc)
+    except RecursionError:
+        # Fallback: hierarchical only, no tokenizer-based refinements
+        print(f"⚠️ RecursionError in chunking, falling back to HierarchicalChunker")
+        return HierarchicalChunker().chunk(dl_doc=doc)
+
 def create_page_filtered_document(doc: DoclingDocument, page_number: int) -> DoclingDocument:
     """
     Create a filtered document containing only items from the specified page.
@@ -181,15 +197,24 @@ def process_docling_to_embeddings(
     for page_num in docs:
         print(f"  Chunking page {page_num + 1}...")
         page_doc = docs[page_num]
-        page_chunks_iter = chunker.chunk(dl_doc=page_doc)
+
+        page_chunks_iter = robust_chunk_page(doc=page_doc, chunker=chunker)
         page_chunks = list(page_chunks_iter)
         
         for chunk in page_chunks:
-            ctx_text = chunker.contextualize(chunk=chunk)
-            chunks_to_embed.append(ctx_text)
-            original_texts.append(chunk.text)
-            chunk_page_numbers.append(page_num)
-    
+            try:
+                ctx_text = chunker.contextualize(chunk=chunk)
+                chunks_to_embed.append(ctx_text)
+                original_texts.append(chunk.text)
+                chunk_page_numbers.append(page_num)
+            except RecursionError as re:
+                print(f"⚠️ RecursionError during contextualization on page {page_num + 1}, chunk skipped")
+                print(f"   Chunk preview: {chunk.text[:100]}...")
+                # Skip this problematic chunk but continue processing
+                continue
+            
+                    
+
     # 5) Process tables
     table_to_text = []
     all_records_table_to_text = []
@@ -479,7 +504,7 @@ def main(pdf_path: str, output_folder: str):
         output_folder=output_folder,
         embed_model_id="Qwen/Qwen3-Embedding-0.6B",
         max_tokens=600,
-        batch_size=2,
+        batch_size=1,
     )
     print("Processing complete!")
     return result
