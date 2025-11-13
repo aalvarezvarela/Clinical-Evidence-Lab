@@ -743,14 +743,15 @@ with col_pdf:
     # PRIORITY 2: If no highlighted PDF, check for result PDF in ALL mode
     elif (
         st.session_state.get("selected_pdf_path") == "ALL"
-        and st.session_state.get("showing_result_pdf")
+        and st.session_state.get("evaluation_result")
         and st.session_state.get("result_pdfs")
+        and st.session_state.get("showing_result_pdf", False)
         and st.session_state.get("current_result_pdf_index", 0) < len(st.session_state["result_pdfs"])
     ):
         # Show the actively chosen evidence PDF (ALL mode)
         current_result_pdf_name = st.session_state["result_pdfs"][st.session_state["current_result_pdf_index"]]
         
-        # PRIORITY 2A: Check if we have a highlighted version of this PDF
+        # PRIORITY 2A: Check if we have a highlighted version of this PDF (ALWAYS prefer highlighted)
         if current_result_pdf_name in st.session_state.get("highlighted_result_pdfs", {}):
             pdf_bytes_to_show = st.session_state["highlighted_result_pdfs"][current_result_pdf_name]
             caption = f"📄 Showing highlighted evidence PDF: {current_result_pdf_name}"
@@ -764,6 +765,33 @@ with col_pdf:
             download_name = os.path.basename(result_path)
         else:
             st.warning(f"⚠️ Could not find path for PDF: {current_result_pdf_name}")
+    
+    # PRIORITY 2.5: Auto-switch to first result PDF in ALL mode if results exist but not yet showing
+    elif (
+        st.session_state.get("selected_pdf_path") == "ALL"
+        and st.session_state.get("evaluation_result")
+        and not st.session_state.get("showing_result_pdf", False)
+    ):
+        result_pdfs = extract_pdfs_from_results(st.session_state.evaluation_result or {})
+        if result_pdfs:
+            # Auto-switch to first PDF
+            st.session_state.result_pdfs = result_pdfs
+            st.session_state.current_result_pdf_index = 0
+            st.session_state.showing_result_pdf = True
+            
+            # Now show the first PDF (with highlighted version if available)
+            current_result_pdf_name = result_pdfs[0]
+            if current_result_pdf_name in st.session_state.get("highlighted_result_pdfs", {}):
+                pdf_bytes_to_show = st.session_state["highlighted_result_pdfs"][current_result_pdf_name]
+                caption = f"📄 Showing highlighted evidence PDF: {current_result_pdf_name}"
+                download_name = f"highlighted_{current_result_pdf_name}.pdf"
+            elif current_result_pdf_name in PDF_NAME_TO_PATH_MAPPING:
+                result_path = PDF_NAME_TO_PATH_MAPPING[current_result_pdf_name]
+                pdf_bytes_to_show = get_pdf_bytes(result_path)
+                caption = f"📄 Showing original result PDF: {current_result_pdf_name}"
+                download_name = os.path.basename(result_path)
+            else:
+                st.warning(f"⚠️ Could not find path for PDF: {current_result_pdf_name}")
 
     # PRIORITY 3: If not in ALL mode, show the selected PDF
     elif st.session_state.get("selected_pdf_path") != "ALL":
