@@ -22,7 +22,7 @@ CHROMA_NAME = "nov25"
 # Updated path for the actual Chroma database used by the new system
 CHROMA_DB_PATH = f"{REPO_PATH}/data/clinical_embeddings/{CHROMA_NAME}/chroma_db/"
 GUIDELINES_DIR = f"{REPO_PATH}/data/clinical_guidelines"
-DEFAULT_PASSAGE_N = 12
+DEFAULT_PASSAGE_N = 15
 TOP_K = 60
 BIENCODER = "Qwen/Qwen3-Embedding-0.6B"
 
@@ -430,7 +430,12 @@ def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10
             )
             
             if result and result.get('ranked_passages'):
+                # Extract PDF names that have LLM-selected evidence
+                evidence_pdfs = extract_pdfs_from_results(result)
+                pdf_names_str = ", ".join(evidence_pdfs) if evidence_pdfs else "None"
+                
                 st.success(f"✅ Analysis completed - found {len(result.get('pdf_stats', []))} relevant guidelines with {len(result['ranked_passages'])} evidence passages")
+                st.info(f"📋 **PDFs with evidence:** {pdf_names_str}")
                 
                 # Create highlighted PDFs for all PDFs with evidence
                 with st.spinner("🖍️ Creating highlighted PDFs for evidence documents..."):
@@ -523,9 +528,13 @@ def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10
         st.code(traceback.format_exc())
         return None
 
-test_claim = '''
+test_claim = """
 The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
-    '''
+"""
+# test_claim =  """
+# Liposomal amphotericin B (AmBisome) is an off-label alternative for cutaneous leishmaniasis, 
+# typically given intravenously at 3 mg/kg daily on days 1–5 and 10 or 1–7 (total 18–21 mg/kg).
+# """
 
 # Main layout: two columns
 col_pdf, col_input = st.columns([3, 2])
@@ -615,50 +624,7 @@ with col_input:
 
         format_evaluation_result(st.session_state.evaluation_result)
 
-        # Add PDF switching UI only if more than one result PDF and we are in ALL mode
-        if len(result_pdfs) > 1 and st.session_state.selected_pdf_path == "ALL":
-            st.markdown("---")
-            st.subheader("📁 Switch Between Evidence PDFs")
-            st.write(f"Found evidence in {len(result_pdfs)} different guidelines. Click to view:")
 
-            cols = st.columns(min(len(result_pdfs), 4))
-            for i, pdf_name in enumerate(result_pdfs):
-                col_index = i % 4
-                with cols[col_index]:
-                    is_current = (i == st.session_state.current_result_pdf_index)
-                    button_type = "primary" if is_current else "secondary"
-                    
-                    if st.button(
-                        f"📄 {pdf_name[:20]}{'...' if len(pdf_name) > 20 else ''}", 
-                        key=f"pdf_switch_{i}",
-                        type=button_type,
-                        use_container_width=True
-                    ):
-                        st.session_state.current_result_pdf_index = i
-                        st.session_state.showing_result_pdf = True
-                        st.rerun()
-
-            if len(result_pdfs) > 4:
-                remaining_pdfs = result_pdfs[4:]
-                for i, pdf_name in enumerate(remaining_pdfs, start=4):
-                    row_cols = st.columns(4)
-                    col_index = i % 4
-                    with row_cols[col_index]:
-                        is_current = (i == st.session_state.current_result_pdf_index)
-                        button_type = "primary" if is_current else "secondary"
-                        
-                        if st.button(
-                            f"📄 {pdf_name[:20]}{'...' if len(pdf_name) > 20 else ''}", 
-                            key=f"pdf_switch_{i}",
-                            type=button_type,
-                            use_container_width=True
-                        ):
-                            st.session_state.current_result_pdf_index = i
-                            st.session_state.showing_result_pdf = True
-                            st.rerun()
-
-            current_pdf = result_pdfs[st.session_state.current_result_pdf_index]
-            st.info(f"Currently viewing: **{current_pdf}**")
         
         # Show highlighted PDF download if available (only for single PDF mode)
         if st.session_state.highlighted_pdf_bytes and st.session_state.selected_pdf_path != "ALL":
@@ -809,6 +775,56 @@ with col_pdf:
             download_name = os.path.basename(base_pdf_path)
 
     # PRIORITY 4: If in ALL mode but no results yet, don't show any PDF (will show info instead)
+
+    # Add PDF switching UI for ALL mode (moved from right column for better UX)
+    if (st.session_state.get("selected_pdf_path") == "ALL" 
+        and st.session_state.get("evaluation_result")):
+        
+        result_pdfs = extract_pdfs_from_results(st.session_state.evaluation_result or {})
+        if len(result_pdfs) > 1:
+            st.markdown("---")
+            st.subheader("📁 Switch Between Evidence PDFs")
+            st.write(f"Found evidence in {len(result_pdfs)} different guidelines. Click to view:")
+
+            cols = st.columns(min(len(result_pdfs), 4))
+            for i, pdf_name in enumerate(result_pdfs):
+                col_index = i % 4
+                with cols[col_index]:
+                    is_current = (i == st.session_state.current_result_pdf_index)
+                    button_type = "primary" if is_current else "secondary"
+                    
+                    if st.button(
+                        f"📄 {pdf_name[:20]}{'...' if len(pdf_name) > 20 else ''}", 
+                        key=f"pdf_switch_{i}",
+                        type=button_type,
+                        use_container_width=True
+                    ):
+                        st.session_state.current_result_pdf_index = i
+                        st.session_state.showing_result_pdf = True
+                        st.rerun()
+
+            if len(result_pdfs) > 4:
+                remaining_pdfs = result_pdfs[4:]
+                for i, pdf_name in enumerate(remaining_pdfs, start=4):
+                    row_cols = st.columns(4)
+                    col_index = i % 4
+                    with row_cols[col_index]:
+                        is_current = (i == st.session_state.current_result_pdf_index)
+                        button_type = "primary" if is_current else "secondary"
+                        
+                        if st.button(
+                            f"📄 {pdf_name[:20]}{'...' if len(pdf_name) > 20 else ''}", 
+                            key=f"pdf_switch_{i}",
+                            type=button_type,
+                            use_container_width=True
+                        ):
+                            st.session_state.current_result_pdf_index = i
+                            st.session_state.showing_result_pdf = True
+                            st.rerun()
+
+            current_pdf = result_pdfs[st.session_state.current_result_pdf_index]
+            st.info(f"Currently viewing: **{current_pdf}**")
+            st.markdown("---")
 
     # Finally, RENDER the PDF viewer
     if pdf_bytes_to_show:
