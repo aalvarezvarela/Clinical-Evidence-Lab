@@ -74,11 +74,9 @@ def create_pdf_path_mapping(pdf_names: List[str], guidelines_dir: str) -> Dict[s
         
         if len(matches) == 1:
             mapping[pdf_name] = matches[0]
-            print(f"✅ {pdf_name} -> {matches[0]}")
         elif len(matches) > 1:
             # If multiple matches, take the first one but warn
             mapping[pdf_name] = matches[0]
-            print(f"⚠️  {pdf_name} -> {matches[0]} (multiple matches: {len(matches)})")
         else:
             print(f"❌ {pdf_name} -> NOT FOUND")
     
@@ -95,15 +93,8 @@ def main():
     for name in pdf_names:
         print(f"  - {name}")
     
-    print(f"\n🗂️  Creating mapping to actual file paths...")
     mapping = create_pdf_path_mapping(pdf_names, guidelines_dir)
-    
-    print(f"\n📊 Final mapping ({len(mapping)} PDFs mapped):")
-    print("PDF_NAME_TO_PATH_MAPPING = {")
-    for pdf_name, path in mapping.items():
-        print(f'    "{pdf_name}": "{path}",')
-    print("}")
-    
+
     return mapping
 
 if __name__ == "__main__":

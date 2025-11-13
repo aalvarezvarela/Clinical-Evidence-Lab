@@ -22,7 +22,7 @@ CHROMA_NAME = "nov25"
 # Updated path for the actual Chroma database used by the new system
 CHROMA_DB_PATH = f"{REPO_PATH}/data/clinical_embeddings/{CHROMA_NAME}/chroma_db/"
 GUIDELINES_DIR = f"{REPO_PATH}/data/clinical_guidelines"
-DEFAULT_PASSAGE_N = 15
+DEFAULT_PASSAGE_N = 12
 TOP_K = 60
 BIENCODER = "Qwen/Qwen3-Embedding-0.6B"
 
@@ -76,7 +76,7 @@ CHROMA_CLIENT = get_global_client()
 PDF_NAME_TO_PATH_MAPPING = generate_pdf_mapping()
 
 # Password protection - after imports are successful
-# password_gate('Clinical Guideline Evidence Highlighter')
+password_gate('Clinical Guideline Evidence Highlighter')
     
 # Page configuration
 st.set_page_config(
