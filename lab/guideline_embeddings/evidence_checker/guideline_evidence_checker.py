@@ -17,6 +17,7 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
 sys.path.append(parent_dir)
 
+from query_chroma.pdf_reranker import clinical_guidelines_context_retrieval
 from query_chroma.query_rerankers import (
     embed_query,
     get_client,
@@ -118,7 +119,6 @@ def evaluate_claim_with_guidelines(
     user_input: str,
     client: Optional[Any] = None,
     query_embedding: Optional[List[float]] = None,
-    ranked_passages: Optional[Dict[int, Dict[str, str]]] = None,
     query_params: Optional[Dict[str, Any]] = None,
     pdf_name_filter: Optional[Union[str, List[str]]] = None,
     max_evidence_passages: int = 10,
@@ -156,29 +156,28 @@ def evaluate_claim_with_guidelines(
         - ranked_passages: The ranked passages used for evaluation
     """
     
-    # Get evidence passages if not provided
-    if ranked_passages is None:
-        if print_evaluation:
-            print("🔹 Retrieving evidence from clinical guidelines...")
-        
-        # Set default query parameters for rerank_guidelines
-        default_params = {
-            "query": user_input,
-            "query_embedding": query_embedding,
-            "client": client,
-            "top_k": top_k,
-            "pdf_name_filter": pdf_name_filter,
-            "split_sentences": False,
-            "reranker_device": "cuda",
-            "reranker_model": "ncbi/MedCPT-Cross-Encoder",
-            "min_representation": min_representation
-        }
-        
-        if query_params:
-            default_params.update(query_params)
-        
-        # Call query_rerankers to get evidence
-        ranked_passages = rerank_guidelines(**default_params)
+
+    if print_evaluation:
+        print("🔹 Retrieving evidence from clinical guidelines...")
+    
+    # Set default query parameters for rerank_guidelines
+    default_params = {
+        "query": user_input,
+        "query_embedding": query_embedding,
+        "client": client,
+        "top_k": top_k,
+        "pdf_name_filter": pdf_name_filter,
+        "split_sentences": False,
+        "reranker_device": "cuda",
+        "reranker_model": "ncbi/MedCPT-Cross-Encoder",
+        "min_representation": min_representation
+    }
+    
+    if query_params:
+        default_params.update(query_params)
+    
+    # Call query_rerankers to get evidence
+    ranked_passages = rerank_guidelines(**default_params)
     
     if not ranked_passages:
         return {
@@ -270,12 +269,211 @@ def evaluate_claim_with_guidelines(
         }
 
 
+def evaluate_claim_with_context_retrieval(
+    user_input: str,
+    client: Optional[Any] = None,
+    query_embedding: Optional[List[float]] = None,
+    query_params: Optional[Dict[str, Any]] = None,
+    pdf_name_filter: Optional[Union[str, List[str]]] = None,
+    max_evidence_passages: int = 10,
+    top_n_pdfs: int = 5,
+    detail_top_k: int = 20,
+    k_expanded: int = 5,
+    top_k_global_search: int = 50,
+    top_k_discovery_threshold: int = 20,
+    split_sentences: bool = False,
+    reranker_device: str = "cuda",
+    reranker_model: str = "ncbi/MedCPT-Cross-Encoder",
+    min_representation: int = 2,
+    inference_model: str = "gpt-5",
+    temperature: float = 1,
+    service_tier = "default",
+    print_evaluation: bool = False
+) -> Dict[str, Any]:
+    """
+    Evaluate whether clinical guideline evidence supports a given user input (claim or question)
+    using clinical_guidelines_context_retrieval for two-stage retrieval.
+    
+    This function first finds the most relevant clinical guideline PDFs using document-level
+    reranking, then retrieves detailed passages from those selected PDFs for evaluation.
+    
+    Args:
+        user_input: The clinical claim or question to evaluate
+        client: ChromaDB client instance
+        query_embedding: Pre-computed query embedding. If None, will be computed
+        query_params: Additional parameters for clinical_guidelines_context_retrieval
+        pdf_name_filter: Filter to limit search to specific PDF files (applied in stage 2)
+        max_evidence_passages: Maximum number of evidence passages to send to the model
+        top_n_pdfs: Number of top PDFs to use for detailed search in stage 2
+        detail_top_k: Number of detailed results to return from selected PDFs
+        k_expanded: Number of top PDFs from expanded search
+        top_k_global_search: Number of top pieces to retrieve globally
+        top_k_discovery_threshold: Number of top pieces for PDF discovery
+        split_sentences: Whether to split chunks into sentences for reranking
+        reranker_device: Device for reranker ('cuda' or 'cpu')
+        reranker_model: Reranker model name
+        min_representation: Minimum representation for each content type
+        inference_model: OpenAI model to use for evaluation
+        temperature: Temperature for model generation (lower = more deterministic)
+        service_tier: OpenAI service tier
+        print_evaluation: Whether to print the evaluation process
+        
+    Returns:
+        Dictionary containing the evaluation result with keys:
+        - assessment_type: "claim" or "question"
+        - evidence_support: "supported", "partially_supported", or "not_supported"
+        - reason: Detailed explanation
+        - passage_ids_to_highlight: List of passage IDs that justify the conclusion
+        - raw_response: The raw model response (for debugging)
+        - ranked_passages: The ranked passages used for evaluation
+        - pdf_stats: The PDF-level statistics from stage 1
+    """
+    
+    if print_evaluation:
+        print("🔹 Retrieving evidence using clinical guidelines context retrieval...")
+    
+    # Set default query parameters for clinical_guidelines_context_retrieval
+    default_params = {
+        "query": user_input,
+        "query_embedding": query_embedding,
+        "client": client,
+        "top_n_pdfs": top_n_pdfs,
+        "detail_top_k": detail_top_k,
+        "k_expanded": k_expanded,
+        "top_k_global_search": top_k_global_search,
+        "top_k_discovery_threshold": top_k_discovery_threshold,
+        "split_sentences": split_sentences,
+        "reranker_device": reranker_device,
+        "reranker_model": reranker_model,
+        "min_representation": min_representation,
+        "print_output": print_evaluation
+    }
+    
+    # Add pdf_name_filter to stage 2 if provided (this will be applied after PDF discovery)
+    if pdf_name_filter:
+        default_params["pdf_name_filter"] = pdf_name_filter
+    
+    if query_params:
+        default_params.update(query_params)
+    
+    try:
+        # Call clinical_guidelines_context_retrieval to get evidence
+        pdf_stats, ranked_passages = clinical_guidelines_context_retrieval(**default_params)
+        
+        if not ranked_passages:
+            return {
+                "assessment_type": "claim",  # Default assumption
+                "evidence_support": "not_supported",
+                "reason": "No relevant evidence passages were found in the clinical guidelines.",
+                "passage_ids_to_highlight": [],
+                "raw_response": "No evidence retrieved",
+                "pdf_stats": pdf_stats
+            }
+        
+        # Format evidence for the model
+        evidence_text = format_evidence_passages(ranked_passages, max_evidence_passages)
+        
+        if print_evaluation:
+            print(f"🔹 Found {len(pdf_stats)} relevant PDFs and {len(ranked_passages)} evidence passages")
+            print(f"🔹 Evaluating claim with {min(max_evidence_passages, len(ranked_passages))} evidence passages...")
+            print(f"🔹 Using model: {inference_model}")
+        
+        # Prepare the prompt
+        openai.api_key = os.getenv("OPENAI_API_KEY")
+
+        prompt_obj = GUIDELINE_EVIDENCE_CHECKER_PROMPT
+        messages = prompt_obj.create_completion_messages_for_api_call(
+            user_input=user_input,
+            evidence_passages=evidence_text
+        )
+        
+        try:       
+            # Call the OpenAI API
+            response = openai.chat.completions.create(
+                model=inference_model,
+                messages=messages,
+                temperature=temperature,
+                service_tier=service_tier,
+                max_completion_tokens=5000,
+                response_format= {"type": "json_schema", "json_schema": OUTPUT_JSON_SCHEMA_CLAIM_SUPPORT}
+            )
+            
+            raw_response = response.choices[0].message.content
+            if print_evaluation:
+                print(f"Raw answer was: {raw_response}")
+                print(f"Raw response is {response}")
+                
+            if not raw_response:
+                raise ValueError("Received empty response from the model.")
+            if raw_response is None:
+                raw_response = ""
+            else:
+                raw_response = raw_response.strip()
+            
+            if print_evaluation:
+                print(f"\n📋 Model evaluation result:")
+                print(raw_response)
+                print("\n" + "─" * 80 + "\n")
+            
+            # Validate and parse the JSON response
+            try:
+                evaluation_result = validate_json_response(raw_response)
+                evaluation_result["raw_response"] = raw_response
+                
+                # Validate that highlighted passage IDs exist in the original passages
+                valid_ids = set(ranked_passages.keys())
+                evaluation_result["passage_ids_to_highlight"] = [
+                    id_ for id_ in evaluation_result["passage_ids_to_highlight"] 
+                    if id_ in valid_ids
+                ]
+                # Incorporate ranked_passages and pdf_stats into evaluation_result
+                evaluation_result["ranked_passages"] = ranked_passages
+                evaluation_result["pdf_stats"] = pdf_stats
+                
+                return evaluation_result
+                
+            except ValueError as e:
+                # If JSON parsing fails, return a fallback response
+                print(f"⚠️ Warning: Failed to parse model response as JSON: {e}")
+                print(f"Raw response was: {raw_response}")
+                return {
+                    "assessment_type": "claim",  # Default assumption
+                    "evidence_support": "not_supported",
+                    "reason": f"Model response parsing failed: {str(e)}. Raw response: {raw_response}",
+                    "passage_ids_to_highlight": [],
+                    "raw_response": raw_response,
+                    "pdf_stats": pdf_stats
+                }
+        
+        except Exception as e:
+            print(f"❌ Error calling OpenAI API: {e}")
+            return {
+                "assessment_type": "claim",  # Default assumption
+                "evidence_support": "not_supported", 
+                "reason": f"API call failed: {str(e)}",
+                "passage_ids_to_highlight": [],
+                "raw_response": f"API Error: {str(e)}",
+                "pdf_stats": pdf_stats
+            }
+            
+    except Exception as e:
+        print(f"❌ Error in clinical guidelines context retrieval: {e}")
+        return {
+            "assessment_type": "claim",  # Default assumption
+            "evidence_support": "not_supported", 
+            "reason": f"Context retrieval failed: {str(e)}",
+            "passage_ids_to_highlight": [],
+            "raw_response": f"Retrieval Error: {str(e)}",
+            "pdf_stats": []
+        }
+
+
 def print_evaluation_summary(evaluation_result: Dict[str, Any], user_input: str) -> None:
     """
     Print a formatted summary of the evaluation result.
     
     Args:
-        evaluation_result: The result from evaluate_claim_with_guidelines
+        evaluation_result: The result from evaluate_claim_with_guidelines or evaluate_claim_with_context_retrieval
         user_input: The original user input (claim or question) that was evaluated
     """
     print("\n" + "=" * 80)
@@ -321,8 +519,12 @@ if __name__ == "__main__":
     embedder = load_embedder(MODEL_ID)
     query_embedding = embed_query(embedder, test_claim.strip())
 
-    # Evaluate the claim
-    result = evaluate_claim_with_guidelines(
+    # Test original method
+    print("=" * 100)
+    print("TESTING ORIGINAL METHOD: evaluate_claim_with_guidelines")
+    print("=" * 100)
+    
+    result_original = evaluate_claim_with_guidelines(
         user_input=test_claim.strip(),
         client=client,
         query_embedding=query_embedding,
@@ -330,10 +532,51 @@ if __name__ == "__main__":
         print_evaluation=True
     )
     
-    # Print formatted results
-    print_evaluation_summary(result, test_claim.strip())
+    # Print formatted results for original method
+    print_evaluation_summary(result_original, test_claim.strip())
     
-    for nhighlight_id in result['passage_ids_to_highlight']:
+    for nhighlight_id in result_original['passage_ids_to_highlight']:
         print(f"Highlighted passage ID: {nhighlight_id}")
-        print(f"Passage text: {result['ranked_passages'][nhighlight_id]['text']}")
+        print(f"Passage text: {result_original['ranked_passages'][nhighlight_id]['text']}")
         print("-----")
+    
+    print("\n" + "=" * 100)
+    print("TESTING NEW METHOD: evaluate_claim_with_context_retrieval")
+    print("=" * 100)
+    
+    # Test new method with context retrieval
+    result_context = evaluate_claim_with_context_retrieval(
+        user_input=test_claim.strip(),
+        client=client,
+        query_embedding=query_embedding,
+        max_evidence_passages=8,
+        top_n_pdfs=3,  # Use top 3 PDFs for detailed search
+        detail_top_k=30,  # Get more detailed passages
+        k_expanded=5,
+        top_k_global_search=50,
+        top_k_discovery_threshold=20,
+        print_evaluation=True
+    )
+    
+    # Print formatted results for new method
+    print_evaluation_summary(result_context, test_claim.strip())
+    
+    # Show PDF-level information
+    if 'pdf_stats' in result_context and result_context['pdf_stats']:
+        print(f"\n📄 PDF-Level Results ({len(result_context['pdf_stats'])} PDFs found):")
+        for i, pdf_stat in enumerate(result_context['pdf_stats'][:5], 1):  # Show top 5 PDFs
+            print(f"   {i}. {pdf_stat.pdf_id}")
+            print(f"      Combined Score: {pdf_stat.combined_score:.4f}")
+            print(f"      Expanded Score: {pdf_stat.expanded_score:.4f}")
+            print(f"      Global Search Hits: {pdf_stat.num_hits_in_expanded_list} ({pdf_stat.percentage_hits_in_expanded_list:.1f}%)")
+            print(f"      Visual Elements: {pdf_stat.table_diagram_hits} tables/diagrams")
+    
+    print(f"\n📝 Highlighted passages from context retrieval:")
+    for nhighlight_id in result_context['passage_ids_to_highlight']:
+        print(f"Highlighted passage ID: {nhighlight_id}")
+        print(f"Passage text: {result_context['ranked_passages'][nhighlight_id]['text']}")
+        print("-----")
+    
+    print(f"\n🔍 COMPARISON:")
+    print(f"Original method: {len(result_original['ranked_passages'])} passages, {len(result_original['passage_ids_to_highlight'])} highlighted")
+    print(f"Context retrieval: {len(result_context['ranked_passages'])} passages, {len(result_context['passage_ids_to_highlight'])} highlighted, {len(result_context['pdf_stats'])} PDFs")
