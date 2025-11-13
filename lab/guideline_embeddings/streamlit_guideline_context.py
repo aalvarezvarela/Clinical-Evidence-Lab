@@ -140,17 +140,22 @@ if "highlighted_result_pdfs" not in st.session_state:
 
 
 def extract_pdfs_from_results(evaluation_result: Dict[str, Any]) -> list:
-    """Extract unique PDF names from evaluation results."""
+    """Extract unique PDF names from LLM-selected evidence passages only."""
     if not evaluation_result:
         return []
     
     ranked_passages = evaluation_result.get('ranked_passages', {})
+    # Only get passages that were actually selected by the LLM as evidence
+    passage_ids_to_highlight = evaluation_result.get('passage_ids_to_highlight', [])
     pdf_names = set()
     
-    for passage_id, passage in ranked_passages.items():
-        pdf_name = passage.get('pdf_name')
-        if pdf_name and pdf_name != 'Unknown':
-            pdf_names.add(pdf_name)
+    # Only count PDFs that have LLM-selected evidence passages
+    for passage_id in passage_ids_to_highlight:
+        if passage_id in ranked_passages:
+            passage = ranked_passages[passage_id]
+            pdf_name = passage.get('pdf_name')
+            if pdf_name and pdf_name != 'Unknown':
+                pdf_names.add(pdf_name)
     
     # Return as sorted list for consistent ordering
     return sorted(list(pdf_names))
@@ -162,15 +167,19 @@ def create_highlighted_pdfs_for_all_mode(evaluation_result: Dict[str, Any]) -> D
     
     highlighted_pdfs = {}
     ranked_passages = evaluation_result.get('ranked_passages', {})
+    # Only get passages that were actually selected by the LLM as evidence
+    passage_ids_to_highlight = evaluation_result.get('passage_ids_to_highlight', [])
     
-    # Group passages by PDF
+    # Group LLM-selected passages by PDF
     passages_by_pdf = {}
-    for passage_id, passage in ranked_passages.items():
-        pdf_name = passage.get('pdf_name')
-        if pdf_name and pdf_name != 'Unknown':
-            if pdf_name not in passages_by_pdf:
-                passages_by_pdf[pdf_name] = []
-            passages_by_pdf[pdf_name].append((passage_id, passage))
+    for passage_id in passage_ids_to_highlight:
+        if passage_id in ranked_passages:
+            passage = ranked_passages[passage_id]
+            pdf_name = passage.get('pdf_name')
+            if pdf_name and pdf_name != 'Unknown':
+                if pdf_name not in passages_by_pdf:
+                    passages_by_pdf[pdf_name] = []
+                passages_by_pdf[pdf_name].append((passage_id, passage))
     
     # Create highlighted PDF for each PDF with passages
     for pdf_name, passages in passages_by_pdf.items():
@@ -205,7 +214,6 @@ def create_highlighted_pdfs_for_all_mode(evaluation_result: Dict[str, Any]) -> D
                 
                 if highlight_count > 0:
                     highlighted_pdfs[pdf_name] = highlighted_pdf_bytes
-                    st.success(f"✅ Created {highlight_count} highlights for {pdf_name}")
                 else:
                     st.warning(f"⚠️ No highlights created for {pdf_name}")
             else:
@@ -428,8 +436,6 @@ def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10
                 with st.spinner("🖍️ Creating highlighted PDFs for evidence documents..."):
                     highlighted_pdfs = create_highlighted_pdfs_for_all_mode(result)
                     st.session_state.highlighted_result_pdfs = highlighted_pdfs
-                    if highlighted_pdfs:
-                        st.success(f"✅ Created highlighted versions for {len(highlighted_pdfs)} PDFs")
                 
                 return result
             else:
@@ -505,8 +511,6 @@ def run_pipeline(user_input: str, pdf_path: str, max_evidence_passages: int = 10
             
             if highlight_count > 0:
                 st.session_state.highlighted_pdf_bytes = highlighted_pdf_bytes
-                st.success(f"✅ Created {highlight_count} highlight annotations")
-                st.success("📖 The highlighted PDF is now shown in the viewer on the left!")
                 st.info("💡 Yellow highlights = text evidence, Red boxes = diagram evidence")
             else:
                 st.warning("⚠️ No text passages could be highlighted in the PDF")
@@ -523,10 +527,8 @@ test_claim = '''
 The workup to establish histology and stage before planning ampullary adenocarcinoma management includes pancreatic protocol CT scan of abdomen and pelvis, followed by EGD with side-viewing scope and biopsy.
     '''
 
-# Main layout: two columns (create viewer slot FIRST so it sits top-left)
+# Main layout: two columns
 col_pdf, col_input = st.columns([3, 2])
-with col_pdf:
-    viewer_slot = st.empty()     # <- reserved place at top-left for the PDF viewer
 
 # Right column: Input and results (process FIRST so PDF viewer sees updated state)
 with col_input:
@@ -720,14 +722,44 @@ with col_input:
             else:
                 st.info("💡 **ALL Guidelines Mode**: Results span multiple PDFs. Click the PDF switching buttons above to view individual evidence documents.")
 
-# LEFT COLUMN — always draw the viewer at the very top-left
+# LEFT COLUMN — PDF selection, service tier, then PDF viewer
 with col_pdf:
+
+    # PDF Selection UI first
+    selected_pdf_name = st.selectbox(
+        "🗂️ Select Clinical Guideline",
+        options=list(PDF_OPTIONS.keys()),
+        index=list(PDF_OPTIONS.keys()).index(st.session_state.get("prev_pdf_name", list(PDF_OPTIONS.keys())[0])) if st.session_state.get("prev_pdf_name") in PDF_OPTIONS else 0,
+        help="Choose a clinical guideline PDF to analyze",
+        key="pdf_selector"
+    )
+
+    # Update selection state (reset result/highlight when changing)
+    if selected_pdf_name != st.session_state.get("prev_pdf_name"):
+        st.session_state.prev_pdf_name = selected_pdf_name
+        st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
+        st.session_state.highlighted_pdf_bytes = None
+        st.session_state.evaluation_result = None
+        st.session_state.result_pdfs = []
+        st.session_state.current_result_pdf_index = 0
+        st.session_state.showing_result_pdf = False
+        st.session_state.highlighted_result_pdfs = {}
+        st.rerun()
+
+    # Service tier after selector
+    st.session_state.service_tier = st.selectbox(
+        "⚙️ Service Tier",
+        options=["flex", "default"],
+        index=0 if st.session_state.service_tier == "flex" else 1,
+        help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
+    )
+    
+    # PDF Viewer right after service tier selector
     # Decide which PDF bytes to display
     # Priority: highlighted (single-PDF runs) > result PDF (ALL mode) > selected/original
     highlighted_bytes = st.session_state.get("highlighted_pdf_bytes")
 
     # Figure out a base path now (needed for fallbacks)
-    selected_pdf_name = next(iter(PDF_OPTIONS)) if "prev_pdf_name" not in st.session_state else st.session_state.prev_pdf_name
     base_pdf_path = PDF_OPTIONS.get(selected_pdf_name, None)
 
     pdf_bytes_to_show = None
@@ -778,57 +810,11 @@ with col_pdf:
 
     # PRIORITY 4: If in ALL mode but no results yet, don't show any PDF (will show info instead)
 
-    # # Finally, RENDER at the top-left slot (always shows something)
+    # Finally, RENDER the PDF viewer
     if pdf_bytes_to_show:
-        render_pdf_in_slot(viewer_slot, pdf_bytes_to_show, download_name, caption, height=1800)
+        render_pdf_in_slot(st.container(), pdf_bytes_to_show, download_name, caption, height=1800)
     elif st.session_state.get("selected_pdf_path") == "ALL":
-        # Show ALL mode information in the viewer slot
-        with viewer_slot:
-            st.info("🌟 **ALL GUIDELINES MODE SELECTED**")
-            st.write("You've selected to search across all 86 clinical guidelines in the database.")
-            st.write("When you run the analysis, the system will:")
-            st.write("- 🔍 Search across all guidelines simultaneously")
-            st.write("- 📊 Rank the most relevant guidelines")  
-            st.write("- 📋 Extract the best evidence passages from relevant guidelines")
-            st.write("- 🎯 Provide comprehensive results from multiple sources")
-            st.write("💡 **Tip**: This mode is perfect for comprehensive clinical questions that might span multiple specialties or guidelines.")
-    else:
-        with viewer_slot:
-            st.error("No PDF available to display.")
-
-    # Below the viewer: selection UI (this order keeps the viewer on top-left)
-    selected_pdf_name = st.selectbox(
-        "🗂️ Select Clinical Guideline",
-        options=list(PDF_OPTIONS.keys()),
-        index=list(PDF_OPTIONS.keys()).index(st.session_state.get("prev_pdf_name", list(PDF_OPTIONS.keys())[0])) if st.session_state.get("prev_pdf_name") in PDF_OPTIONS else 0,
-        help="Choose a clinical guideline PDF to analyze",
-        key="pdf_selector"
-    )
-
-    # Update selection state (reset result/highlight when changing)
-    if selected_pdf_name != st.session_state.get("prev_pdf_name"):
-        st.session_state.prev_pdf_name = selected_pdf_name
-        st.session_state.selected_pdf_path = PDF_OPTIONS[selected_pdf_name]
-        st.session_state.highlighted_pdf_bytes = None
-        st.session_state.evaluation_result = None
-        st.session_state.result_pdfs = []
-        st.session_state.current_result_pdf_index = 0
-        st.session_state.showing_result_pdf = False
-        st.session_state.highlighted_result_pdfs = {}
-        st.rerun()
-
-    # Service tier below selector
-    st.session_state.service_tier = st.selectbox(
-        "⚙️ Service Tier",
-        options=["flex", "default"],
-        index=0 if st.session_state.service_tier == "flex" else 1,
-        help="Choose the service tier for analysis: 'flex' for cost-effective processing, 'default' for standard processing"
-    )
-    
-    # Show detailed ALL mode information if ALL is selected
-    base_pdf_path = PDF_OPTIONS[selected_pdf_name]
-    if base_pdf_path == "ALL":
-        # Show information about ALL mode instead of a PDF viewer
+        # Show ALL mode information with statistics
         st.info("🌟 **ALL GUIDELINES MODE SELECTED**")
         st.write("You've selected to search across all 86 clinical guidelines in the database.")
         st.write("When you run the analysis, the system will:")
@@ -854,7 +840,7 @@ with col_pdf:
         
         # Create columns for the top categories
         if len(sorted_folders) > 0:
-            min_col_pdf = 10
+            min_col_pdf = 4  # Reduce to 4 for better fit in PDF column
             # Show top categories in columns
             cols = st.columns(min(min_col_pdf, len(sorted_folders)))
             for i, (folder_name, count) in enumerate(sorted_folders[:min_col_pdf]):
@@ -868,8 +854,11 @@ with col_pdf:
                 for folder_name, count in sorted_folders[min_col_pdf:]:
                     other_categories.append(f"{folder_name} ({count})")
                 st.write(" • ".join(other_categories))
-            
+        
         st.write("💡 **Tip**: This mode is perfect for comprehensive clinical questions that might span multiple specialties or guidelines.")
+    else:
+        st.error("No PDF available to display.")
+
 
 # Footer
 st.markdown("---")
