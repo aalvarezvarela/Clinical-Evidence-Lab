@@ -135,6 +135,8 @@ if "current_result_pdf_index" not in st.session_state:
     st.session_state.current_result_pdf_index = 0
 if "showing_result_pdf" not in st.session_state:
     st.session_state.showing_result_pdf = False
+if "highlighted_result_pdfs" not in st.session_state:
+    st.session_state.highlighted_result_pdfs = {}
 
 
 def extract_pdfs_from_results(evaluation_result: Dict[str, Any]) -> list:
@@ -152,6 +154,68 @@ def extract_pdfs_from_results(evaluation_result: Dict[str, Any]) -> list:
     
     # Return as sorted list for consistent ordering
     return sorted(list(pdf_names))
+
+def create_highlighted_pdfs_for_all_mode(evaluation_result: Dict[str, Any]) -> Dict[str, bytes]:
+    """Create highlighted PDFs for each PDF with evidence passages in ALL mode."""
+    if not evaluation_result or not evaluation_result.get('ranked_passages'):
+        return {}
+    
+    highlighted_pdfs = {}
+    ranked_passages = evaluation_result.get('ranked_passages', {})
+    
+    # Group passages by PDF
+    passages_by_pdf = {}
+    for passage_id, passage in ranked_passages.items():
+        pdf_name = passage.get('pdf_name')
+        if pdf_name and pdf_name != 'Unknown':
+            if pdf_name not in passages_by_pdf:
+                passages_by_pdf[pdf_name] = []
+            passages_by_pdf[pdf_name].append((passage_id, passage))
+    
+    # Create highlighted PDF for each PDF with passages
+    for pdf_name, passages in passages_by_pdf.items():
+        try:
+            # Get PDF path
+            if pdf_name not in PDF_NAME_TO_PATH_MAPPING:
+                st.warning(f"⚠️ Could not find path for PDF: {pdf_name}")
+                continue
+                
+            pdf_path = PDF_NAME_TO_PATH_MAPPING[pdf_name]
+            
+            # Create a temporary evaluation result for this specific PDF
+            pdf_specific_result = {
+                'ranked_passages': {pid: pdata for pid, pdata in passages},
+                'passage_ids_to_highlight': [pid for pid, _ in passages]
+            }
+            
+            # Extract texts for highlighting
+            texts_to_highlight = extract_texts_from_evaluation_result(pdf_specific_result)
+            
+            if texts_to_highlight:
+                # Create highlighted PDF
+                highlighted_pdf_bytes, highlight_count = highlight_text_in_pdf_to_bytes(
+                    input_pdf_path=pdf_path,
+                    texts_to_highlight=texts_to_highlight,
+                    case_sensitive=True,
+                    whole_words=False,
+                    fuzzy_fallback=True,
+                    fuzzy_threshold=0.8,
+                    character_limit=3
+                )
+                
+                if highlight_count > 0:
+                    highlighted_pdfs[pdf_name] = highlighted_pdf_bytes
+                    st.success(f"✅ Created {highlight_count} highlights for {pdf_name}")
+                else:
+                    st.warning(f"⚠️ No highlights created for {pdf_name}")
+            else:
+                st.warning(f"⚠️ No texts to highlight found for {pdf_name}")
+                
+        except Exception as e:
+            st.error(f"❌ Error creating highlighted PDF for {pdf_name}: {str(e)}")
+            continue
+    
+    return highlighted_pdfs
 
 @st.cache_data
 def get_pdf_bytes(pdf_path: str) -> bytes:
@@ -359,6 +423,14 @@ def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10
             
             if result and result.get('ranked_passages'):
                 st.success(f"✅ Analysis completed - found {len(result.get('pdf_stats', []))} relevant guidelines with {len(result['ranked_passages'])} evidence passages")
+                
+                # Create highlighted PDFs for all PDFs with evidence
+                with st.spinner("🖍️ Creating highlighted PDFs for evidence documents..."):
+                    highlighted_pdfs = create_highlighted_pdfs_for_all_mode(result)
+                    st.session_state.highlighted_result_pdfs = highlighted_pdfs
+                    if highlighted_pdfs:
+                        st.success(f"✅ Created highlighted versions for {len(highlighted_pdfs)} PDFs")
+                
                 return result
             else:
                 st.error("❌ No results found from all guidelines analysis")
@@ -505,6 +577,7 @@ with col_input:
             st.session_state.result_pdfs = []
             st.session_state.current_result_pdf_index = 0
             st.session_state.showing_result_pdf = False
+            st.session_state.highlighted_result_pdfs = {}
             
             # Check if ALL mode is selected
             if st.session_state.selected_pdf_path == "ALL":
@@ -609,7 +682,43 @@ with col_input:
         
         elif st.session_state.selected_pdf_path == "ALL" and st.session_state.evaluation_result:
             st.markdown("---")
-            st.info("💡 **ALL Guidelines Mode**: Results span multiple PDFs. Individual PDF highlighting is not available in this mode, but you can see which specific guidelines contain relevant evidence in the passages above.")
+            highlighted_result_pdfs = st.session_state.get("highlighted_result_pdfs", {})
+            if highlighted_result_pdfs:
+                st.subheader("🖍️ Download Highlighted Evidence PDFs")
+                st.info("💡 **ALL Guidelines Mode**: Highlighted versions created for each PDF with evidence. Use the PDF switching buttons above to view highlighted PDFs in the viewer.")
+                
+                # Create download buttons for each highlighted PDF
+                cols = st.columns(min(len(highlighted_result_pdfs), 3))
+                for i, (pdf_name, pdf_bytes) in enumerate(highlighted_result_pdfs.items()):
+                    col_index = i % 3
+                    with cols[col_index]:
+                        st.download_button(
+                            label=f"📥 {pdf_name[:15]}{'...' if len(pdf_name) > 15 else ''}",
+                            data=pdf_bytes,
+                            file_name=f"highlighted_{pdf_name}.pdf",
+                            mime="application/pdf",
+                            use_container_width=True,
+                            key=f"download_highlighted_{pdf_name}"
+                        )
+                
+                # If more than 3 PDFs, show remaining in additional rows
+                if len(highlighted_result_pdfs) > 3:
+                    remaining_items = list(highlighted_result_pdfs.items())[3:]
+                    for i in range(0, len(remaining_items), 3):
+                        batch = remaining_items[i:i+3]
+                        cols = st.columns(len(batch))
+                        for j, (pdf_name, pdf_bytes) in enumerate(batch):
+                            with cols[j]:
+                                st.download_button(
+                                    label=f"📥 {pdf_name[:15]}{'...' if len(pdf_name) > 15 else ''}",
+                                    data=pdf_bytes,
+                                    file_name=f"highlighted_{pdf_name}.pdf",
+                                    mime="application/pdf",
+                                    use_container_width=True,
+                                    key=f"download_highlighted_{pdf_name}"
+                                )
+            else:
+                st.info("💡 **ALL Guidelines Mode**: Results span multiple PDFs. Click the PDF switching buttons above to view individual evidence documents.")
 
 # LEFT COLUMN — always draw the viewer at the very top-left
 with col_pdf:
@@ -642,10 +751,18 @@ with col_pdf:
     ):
         # Show the actively chosen evidence PDF (ALL mode)
         current_result_pdf_name = st.session_state["result_pdfs"][st.session_state["current_result_pdf_index"]]
-        if current_result_pdf_name in PDF_NAME_TO_PATH_MAPPING:
+        
+        # PRIORITY 2A: Check if we have a highlighted version of this PDF
+        if current_result_pdf_name in st.session_state.get("highlighted_result_pdfs", {}):
+            pdf_bytes_to_show = st.session_state["highlighted_result_pdfs"][current_result_pdf_name]
+            caption = f"📄 Showing highlighted evidence PDF: {current_result_pdf_name}"
+            download_name = f"highlighted_{current_result_pdf_name}.pdf"
+        
+        # PRIORITY 2B: Fall back to original PDF if no highlighted version
+        elif current_result_pdf_name in PDF_NAME_TO_PATH_MAPPING:
             result_path = PDF_NAME_TO_PATH_MAPPING[current_result_pdf_name]
             pdf_bytes_to_show = get_pdf_bytes(result_path)
-            caption = f"📄 Showing result PDF: {current_result_pdf_name}"
+            caption = f"📄 Showing original result PDF: {current_result_pdf_name}"
             download_name = os.path.basename(result_path)
         else:
             st.warning(f"⚠️ Could not find path for PDF: {current_result_pdf_name}")
@@ -697,6 +814,7 @@ with col_pdf:
         st.session_state.result_pdfs = []
         st.session_state.current_result_pdf_index = 0
         st.session_state.showing_result_pdf = False
+        st.session_state.highlighted_result_pdfs = {}
         st.rerun()
 
     # Service tier below selector
