@@ -33,14 +33,12 @@ from lab.guideline_embeddings.create_pdf_mapping import (
 
 # Import required modules
 from lab.guideline_embeddings.evidence_checker.guideline_evidence_checker import (
+    evaluate_claim_with_context_retrieval,
     evaluate_claim_with_guidelines,
 )
 from lab.guideline_embeddings.highlight_pdf.highlight_pdf_text import (
     extract_texts_from_evaluation_result,
     highlight_text_in_pdf_to_bytes,
-)
-from lab.guideline_embeddings.query_chroma.pdf_reranker import (
-    clinical_guidelines_context_retrieval,
 )
 from lab.guideline_embeddings.query_chroma.query_rerankers import (
     embed_query,
@@ -335,7 +333,7 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
         st.json(result.get('raw_response', 'No raw response available'))
 
 def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10) -> Optional[Dict[str, Any]]:
-    """Run analysis across all guidelines using clinical_guidelines_context_retrieval."""
+    """Run analysis across all guidelines using evaluate_claim_with_context_retrieval."""
     try:
         with st.spinner("🔍 Analyzing across all 86 clinical guidelines..."):
             # Load embedder and calculate query embedding
@@ -348,32 +346,19 @@ def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10
             # Get the correct client for the new Chroma database
             chroma_client = get_client(CHROMA_DB_PATH)
             
-            # Use the clinical_guidelines_context_retrieval function
-            pdf_stats, detailed_results = clinical_guidelines_context_retrieval(
-                query=user_input.strip(),
-                query_embedding=query_embedding,
+            # Use the evaluate_claim_with_context_retrieval function
+            result = evaluate_claim_with_context_retrieval(
+                user_input=user_input.strip(),
                 client=chroma_client,
+                query_embedding=query_embedding,
+                max_evidence_passages=max_evidence_passages,
                 top_n_pdfs=5,  # Get top 5 most relevant PDFs
                 detail_top_k=max_evidence_passages,
-                print_output=False
+                print_evaluation=False
             )
             
-            if pdf_stats and detailed_results:
-                # Convert results to match the expected format for display
-                # Create a simplified result structure for the Streamlit interface
-                result = {
-                    'assessment_type': 'query',
-                    'evidence_support': 'supported',  # Will be determined by LLM analysis if needed
-                    'reason': f"Found evidence across {len(pdf_stats)} relevant clinical guidelines",
-                    'passage_ids_to_highlight': list(detailed_results.keys()),
-                    'ranked_passages': detailed_results,
-                    'raw_response': {
-                        'pdf_stats': [stat.to_dict() for stat in pdf_stats],
-                        'total_pdfs_analyzed': len(pdf_stats)
-                    }
-                }
-                
-                st.success(f"✅ Analysis completed - found {len(pdf_stats)} relevant guidelines with {len(detailed_results)} evidence passages")
+            if result and result.get('ranked_passages'):
+                st.success(f"✅ Analysis completed - found {len(result.get('pdf_stats', []))} relevant guidelines with {len(result['ranked_passages'])} evidence passages")
                 return result
             else:
                 st.error("❌ No results found from all guidelines analysis")
@@ -641,7 +626,7 @@ with col_pdf:
     download_name = "guideline.pdf"
 
     # PRIORITY 1: Highlighted PDF ALWAYS takes priority (even in ALL mode)
-    if highlighted_bytes and isinstance(highlighted_bytes, bytes):
+    if highlighted_bytes:
         pdf_bytes_to_show = highlighted_bytes
         caption = "📄 Showing highlighted PDF"
         # Use the currently selected file name if available
@@ -676,7 +661,7 @@ with col_pdf:
 
     # PRIORITY 4: If in ALL mode but no results yet, don't show any PDF (will show info instead)
 
-    # Finally, RENDER at the top-left slot (always shows something)
+    # # Finally, RENDER at the top-left slot (always shows something)
     if pdf_bytes_to_show:
         render_pdf_in_slot(viewer_slot, pdf_bytes_to_show, download_name, caption, height=1800)
     elif st.session_state.get("selected_pdf_path") == "ALL":
