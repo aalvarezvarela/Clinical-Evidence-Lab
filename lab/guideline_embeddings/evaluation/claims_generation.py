@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""
+Claims generation utilities for creating clinical claims from guideline data.
+"""
+import json
+import os
+from typing import Any, Dict, List, Optional
+
+import openai
+
+
+from prompts.Prompt import Prompt
+
+# ------------------------------------------------------------------------------
+# Prompts and Schema
+# ------------------------------------------------------------------------------
+
+CLAIMS_GENERATION_SYSTEM_MESSAGE = """
+You are a clinical medical expert tasked with generating clinical claims from official clinical guideline content.
+
+You will be provided with:
+- **First Chunks**: Initial sequential passages that provide general context and foundational information about the guideline
+- **Random Chunks**: Additional randomly sampled passages from other parts of the guideline that may contain specific details
+- **Tables**: Structured data (if available)
+- **Diagrams/Expanded Content**: Visual or expanded information (if available)
+
+Your task is to generate **6 general claims** and **6 detailed claims** based on this content.
+
+**Instructions:**
+
+1. **General Claims**: These should be broad, high-level statements that capture key recommendations, principles, or facts from the guideline content. They should be clinically meaningful and verifiable from the provided evidence.
+
+2. **Detailed Claims**: These should be more specific, including precise dosages, patient populations, contraindications, monitoring parameters, or other granular clinical details found in the provided content.
+
+3. **Evidence Integration**:
+   - Use the **First Chunks** to understand the general context and scope of the guideline
+   - Use the **Random Chunks** to find specific clinical details and recommendations
+   - You may combine evidence from multiple chunks (first or random) when generating each claim
+   - If tables or diagrams are provided, **at least one claim** (general or detailed) must be directly supported by information from those tables or diagrams
+   - Ensure claims are factual and directly derivable from the provided evidence
+
+4. **Claim Quality**:
+   - Claims should be clear, concise, and clinically relevant
+   - Avoid vague or ambiguous statements
+   - Each claim should represent a distinct piece of clinical information
+   - Claims should be formatted as declarative statements
+
+**Return Format (JSON)**
+Respond with a valid JSON object using **exactly** the following structure:
+{{
+  "general_claims": {{
+    "0": "general claim based on the provided chunks",
+    "1": "...",
+    "2": "...",
+    "3": "...",
+    "4": "...",
+    "5": "..."
+  }},
+  "detailed_claims": {{
+    "0": "detailed claim based on the provided chunks",
+    "1": "...",
+    "2": "...",
+    "3": "...",
+    "4": "...",
+    "5": "..."
+  }}
+}}
+
+Ensure that your output is **strictly valid JSON** and that **no additional text** appears outside the JSON block.
+"""
+
+CLAIMS_GENERATION_USER_MESSAGE_TEMPLATE = """
+# Clinical Guideline Content:
+
+## PDF Name:
+{pdf_name}
+
+## First Chunks (General Context):
+{first_chunks_text}
+
+## Random Chunks (Additional Samples):
+{random_chunks_text}
+
+{tables_section}
+
+{diagrams_section}
+
+# Your Task:
+Based on the content provided above, generate 6 general claims and 6 detailed claims in the specified JSON format.
+"""
+
+CLAIMS_GENERATION_PROMPT = Prompt(
+    system_message=CLAIMS_GENERATION_SYSTEM_MESSAGE.strip(),
+    user_message=CLAIMS_GENERATION_USER_MESSAGE_TEMPLATE.strip(),
+)
+
+OUTPUT_JSON_SCHEMA_CLAIMS = {
+    "name": "ClinicalClaimsGeneration",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "description": "Generated general and detailed clinical claims based on guideline content.",
+        "properties": {
+            "general_claims": {
+                "type": "object",
+                "description": "Six general, high-level clinical claims.",
+                "properties": {
+                    "0": {"type": "string", "description": "First general claim"},
+                    "1": {"type": "string", "description": "Second general claim"},
+                    "2": {"type": "string", "description": "Third general claim"},
+                    "3": {"type": "string", "description": "Fourth general claim"},
+                    "4": {"type": "string", "description": "Fifth general claim"},
+                    "5": {"type": "string", "description": "Sixth general claim"}
+                },
+                "required": ["0", "1", "2", "3", "4", "5"],
+                "additionalProperties": False
+            },
+            "detailed_claims": {
+                "type": "object",
+                "description": "Six detailed, specific clinical claims.",
+                "properties": {
+                    "0": {"type": "string", "description": "First detailed claim"},
+                    "1": {"type": "string", "description": "Second detailed claim"},
+                    "2": {"type": "string", "description": "Third detailed claim"},
+                    "3": {"type": "string", "description": "Fourth detailed claim"},
+                    "4": {"type": "string", "description": "Fifth detailed claim"},
+                    "5": {"type": "string", "description": "Sixth detailed claim"}
+                },
+                "required": ["0", "1", "2", "3", "4", "5"],
+                "additionalProperties": False
+            }
+        },
+        "required": ["general_claims", "detailed_claims"],
+        "additionalProperties": False
+    }
+}
+
+
+# ------------------------------------------------------------------------------
+# Data Formatting Functions
+# ------------------------------------------------------------------------------
+
+def format_chunks_for_prompt(chunks: List[Dict[str, Any]]) -> str:
+    """Format chunks for the prompt."""
+    if not chunks:
+        return "No chunks available."
+    
+    lines = []
+    for i, chunk in enumerate(chunks, 1):
+        text = chunk.get('document', '')
+        metadata = chunk.get('metadata', {})
+        page = metadata.get('page_number', 'unknown')
+        
+        lines.append(f"### Chunk {i} (Page {page}):")
+        lines.append(text.strip())
+        lines.append("")  # Blank line
+    
+    return "\n".join(lines)
+
+
+def format_tables_for_prompt(tables: List[Dict[str, Any]]) -> str:
+    """Format tables for the prompt."""
+    if not tables:
+        return ""
+    
+    lines = ["\n## Tables:\n"]
+    for i, table in enumerate(tables, 1):
+        text = table.get('document', '')
+        metadata = table.get('metadata', {})
+        page = metadata.get('page_number', 'unknown')
+        original_table = metadata.get('original_table_text', '')
+        
+        lines.append(f"### Table {i} (Page {page}):")
+        if original_table:
+            lines.append(f"**Original Table Content:**\n{original_table.strip()}")
+            lines.append("")
+        lines.append(f"**Processed Table:**\n{text.strip()}")
+        lines.append("")  # Blank line
+    
+    return "\n".join(lines)
+
+
+def format_diagrams_for_prompt(diagrams: List[Dict[str, Any]]) -> str:
+    """Format diagrams/expanded content for the prompt."""
+    if not diagrams:
+        return ""
+    
+    lines = ["\n## Diagrams/Expanded Content:\n"]
+    for i, diagram in enumerate(diagrams, 1):
+        text = diagram.get('document', '')
+        metadata = diagram.get('metadata', {})
+        page = metadata.get('page_number', 'unknown')
+        
+        lines.append(f"### Diagram {i} (Page {page}):")
+        lines.append(text.strip())
+        lines.append("")  # Blank line
+    
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------------------
+# Claims Generation Function
+# ------------------------------------------------------------------------------
+
+def generate_claims_from_data(
+    pdf_name: str,
+    data: Dict[str, List[Dict[str, Any]]],
+    inference_model: str = "gpt-5",
+    temperature: float = 1,
+    service_tier: str = "flex",
+    print_output: bool = False
+) -> Dict[str, Any]:
+    """
+    Generate clinical claims from guideline data.
+    
+    Args:
+        pdf_name: Name of the PDF guideline
+        data: Dictionary with 'first_chunks', 'random_chunks', 'tables', 'diagrams'
+        inference_model: OpenAI model to use for generation
+        temperature: Temperature for model generation (higher = more creative)
+        service_tier: OpenAI service tier
+        print_output: Whether to print the generation process
+        
+    Returns:
+        Dictionary containing:
+        - general_claims: Dictionary of 6 general claims
+        - detailed_claims: Dictionary of 6 detailed claims
+        - raw_response: The raw model response
+        - pdf_name: The PDF name
+        - source_data_summary: Summary of source data used
+    """
+    
+    if print_output:
+        print(f"🔹 Generating claims for PDF: {pdf_name}")
+    
+    # Get separate chunks
+    first_chunks = data.get('first_chunks', [])
+    random_chunks = data.get('random_chunks', [])
+    tables = data.get('tables', [])
+    diagrams = data.get('diagrams', [])
+    
+    if not first_chunks and not random_chunks:
+        return {
+            "error": "No chunks available for claim generation",
+            "pdf_name": pdf_name,
+            "general_claims": {},
+            "detailed_claims": {}
+        }
+    
+    # Format content for prompt (keep them separate)
+    first_chunks_text = format_chunks_for_prompt(first_chunks) if first_chunks else "No first chunks available."
+    random_chunks_text = format_chunks_for_prompt(random_chunks) if random_chunks else "No random chunks available."
+    tables_section = format_tables_for_prompt(tables) if tables else ""
+    diagrams_section = format_diagrams_for_prompt(diagrams) if diagrams else ""
+    
+    if print_output:
+        print(f"🔹 Source data: {len(first_chunks)} first chunks, {len(random_chunks)} random chunks, {len(tables)} tables, {len(diagrams)} diagrams")
+        print(f"🔹 Using model: {inference_model}")
+    
+    # Prepare the prompt (following guideline_evidence_checker.py pattern)
+    openai.api_key = os.getenv("OPENAI_API_KEY")
+    
+    prompt_obj = CLAIMS_GENERATION_PROMPT
+    messages = prompt_obj.create_completion_messages_for_api_call(
+        pdf_name=pdf_name,
+        first_chunks_text=first_chunks_text,
+        random_chunks_text=random_chunks_text,
+        tables_section=tables_section,
+        diagrams_section=diagrams_section
+    )
+    
+    try:
+        # Call the OpenAI API (same pattern as guideline_evidence_checker.py)
+        response = openai.chat.completions.create(
+            model=inference_model,
+            messages=messages,
+            temperature=temperature,
+            service_tier=service_tier,
+            max_completion_tokens=2000,
+            response_format={"type": "json_schema", "json_schema": OUTPUT_JSON_SCHEMA_CLAIMS}
+        )
+        
+        raw_response = response.choices[0].message.content
+        
+        if print_output:
+            print(f"✓ Generated claims successfully")
+        
+        if not raw_response:
+            raise ValueError("Received empty response from the model.")
+        
+        raw_response = raw_response.strip()
+        
+        # Parse and validate the JSON response
+        try:
+            claims_result = json.loads(raw_response)
+            
+            # Validate structure
+            if "general_claims" not in claims_result or "detailed_claims" not in claims_result:
+                raise ValueError("Response missing required claim types")
+            
+            # Return complete result
+            return {
+                "pdf_name": pdf_name,
+                "general_claims": claims_result["general_claims"],
+                "detailed_claims": claims_result["detailed_claims"],
+                "raw_response": raw_response,
+                "source_data_summary": {
+                    "num_first_chunks": len(first_chunks),
+                    "num_random_chunks": len(random_chunks),
+                    "num_tables": len(tables),
+                    "num_diagrams": len(diagrams)
+                }
+            }
+            
+        except json.JSONDecodeError as e:
+            print(f"⚠️ Warning: Failed to parse model response as JSON: {e}")
+            return {
+                "error": f"JSON parsing failed: {str(e)}",
+                "pdf_name": pdf_name,
+                "raw_response": raw_response,
+                "general_claims": {},
+                "detailed_claims": {}
+            }
+    
+    except Exception as e:
+        print(f"❌ Error calling OpenAI API: {e}")
+        return {
+            "error": f"API call failed: {str(e)}",
+            "pdf_name": pdf_name,
+            "general_claims": {},
+            "detailed_claims": {}
+        }
+
+
+# ------------------------------------------------------------------------------
+# Batch Processing Functions
+# ------------------------------------------------------------------------------
+
+def generate_claims_from_json_file(
+    json_file_path: str,
+    inference_model: str = "gpt-4o",
+    temperature: float = 0.7,
+    service_tier: str = "default",
+    print_output: bool = False
+) -> Dict[str, Any]:
+    """
+    Load a JSON file and generate claims from it.
+    
+    Args:
+        json_file_path: Path to the JSON file created by dataset_creation.py
+        inference_model: OpenAI model to use
+        temperature: Temperature for generation
+        service_tier: OpenAI service tier
+        print_output: Whether to print progress
+        
+    Returns:
+        Claims generation result
+    """
+    with open(json_file_path, 'r', encoding='utf-8') as f:
+        file_data = json.load(f)
+    
+    pdf_name = file_data['pdf_name']
+    data = file_data['data']
+    
+    return generate_claims_from_data(
+        pdf_name=pdf_name,
+        data=data,
+        inference_model=inference_model,
+        temperature=temperature,
+        service_tier=service_tier,
+        print_output=print_output
+    )
+
+
+def process_all_json_files(
+    input_dir: str,
+    output_dir: str,
+    inference_model: str = "gpt-4o",
+    temperature: float = 0.7,
+    service_tier: str = "default",
+    max_files: Optional[int] = None
+) -> Dict[str, str]:
+    """
+    Process all JSON files in a directory and generate claims for each.
+    
+    Args:
+        input_dir: Directory containing JSON files from dataset_creation.py
+        output_dir: Directory to save the claims JSON files
+        inference_model: OpenAI model to use
+        temperature: Temperature for generation
+        service_tier: OpenAI service tier
+        max_files: Maximum number of files to process (None for all)
+        
+    Returns:
+        Dictionary mapping PDF names to their output file paths
+    """
+    import glob
+
+    # Create output directory if it doesn't exist
+    os.makedirs(output_dir, exist_ok=True)
+    
+    # Get all JSON files
+    json_files = glob.glob(os.path.join(input_dir, "*.json"))
+    
+    if max_files:
+        json_files = json_files[:max_files]
+    
+    print(f"Processing {len(json_files)} JSON files...")
+    print(f"Input directory: {input_dir}")
+    print(f"Output directory: {output_dir}")
+    print("=" * 80)
+    
+    saved_files = {}
+    
+    for i, json_file in enumerate(json_files, 1):
+        basename = os.path.basename(json_file)
+        print(f"\n[{i}/{len(json_files)}] Processing: {basename}")
+        
+        try:
+            # Generate claims
+            result = generate_claims_from_json_file(
+                json_file_path=json_file,
+                inference_model=inference_model,
+                temperature=temperature,
+                service_tier=service_tier,
+                print_output=True
+            )
+            
+            # Save to output file
+            output_filename = basename.replace('.json', '_claims.json')
+            output_path = os.path.join(output_dir, output_filename)
+            
+            with open(output_path, 'w', encoding='utf-8') as f:
+                json.dump(result, f, indent=2, ensure_ascii=False)
+            
+            saved_files[result['pdf_name']] = output_path
+            print(f"  ✓ Saved to: {output_path}")
+            
+        except Exception as e:
+            print(f"  ✗ Error processing {basename}: {e}")
+    
+    print("\n" + "=" * 80)
+    print(f"Completed! Processed {len(saved_files)}/{len(json_files)} files")
+    print(f"Claims saved to: {output_dir}")
+    
+    return saved_files
+
+
+    
+   
+
+if __name__ == "__main__":
+    # Example usage: process all JSON files in 'input_data' and save to 'output_claims'
+    input_directory = "input_data"
+    output_directory = "output_claims"
+    
+    process_all_json_files(
+        input_dir=input_directory,
+        output_dir=output_directory,
+        inference_model="gpt-4o",
+        temperature=0.7,
+        service_tier="default",
+        max_files=None  # Process all files
+    )

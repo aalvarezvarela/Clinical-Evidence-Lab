@@ -429,6 +429,9 @@ def run_all_guidelines_pipeline(user_input: str, max_evidence_passages: int = 10
                 print_evaluation=False
             )
             
+            # Print LLM JSON response for logging
+            print(f"\n🤖 LLM JSON Response: {result}")
+            
             if result and result.get('ranked_passages'):
                 # Extract PDF names that have LLM-selected evidence
                 evidence_pdfs = extract_pdfs_from_results(result)
@@ -884,14 +887,14 @@ with col_pdf:
         
         # Create columns for the top categories
         if len(sorted_folders) > 0:
-            min_col_pdf = 4  # Reduce to 4 for better fit in PDF column
+            min_col_pdf = 8  
             # Show top categories in columns
             cols = st.columns(min(min_col_pdf, len(sorted_folders)))
             for i, (folder_name, count) in enumerate(sorted_folders[:min_col_pdf]):
                 with cols[i]:
                     st.metric(f"{folder_name}:", count)
             
-            # If there are more than 4 categories, show the rest in a compact format
+            # If there are more than 8 categories, show the rest in a compact format
             if len(sorted_folders) > min_col_pdf:
                 st.write("**Other Categories:**")
                 other_categories = []
