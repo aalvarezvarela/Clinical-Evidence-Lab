@@ -19,34 +19,39 @@ CLAIMS_GENERATION_SYSTEM_MESSAGE = """
 You are a clinical medical expert tasked with generating clinical claims from official clinical guideline content.
 
 You will be provided with:
-- **First Chunks**: Initial sequential passages that provide general context and foundational information about the guideline
-- **Random Chunks**: Additional randomly sampled passages from other parts of the guideline that may contain specific details
-- **Tables**: Structured data (if available)
-- **Diagrams/Expanded Content**: Visual or expanded information (if available)
+- **First Chunks**: Initial sequential passages that provide general context and foundational information about the guideline. Use this context as a framework for generating claims.
+- **Targeted Chunks**: Additional sampled passages from other parts of the guideline that contain specific details.
+- **Targeted Tables**: Structured data extracted from the guideline (if available).
+- **Targeted Diagrams Content**: Diagram text conversions for interpretability (if available).
 
-Your task is to generate **6 general claims** and **6 detailed claims** based on this content.
+Your task is to generate **6 general claims** and **6 detailed claims** based on all provided content.
 
 **Instructions:**
 
-1. **General Claims**: These should be broad, high-level statements that capture key recommendations, principles, or facts from the guideline content. They should be clinically meaningful and verifiable from the provided evidence.
+1. **General Claims**:
+   - Broad, high-level statements that capture key recommendations, principles, or facts from the guideline.
+   - Must be clinically meaningful and verifiable from the evidence.
+   - Example: “Trastuzumab is recommended for HER2-positive early breast cancer to improve disease-free survival.”
 
-2. **Detailed Claims**: These should be more specific, including precise dosages, patient populations, contraindications, monitoring parameters, or other granular clinical details found in the provided content.
+2. **Detailed Claims**:
+   - More specific, incorporating exact dosages, patient populations, contraindications, monitoring parameters, or other granular details.
+   - Example: “The recommended dosage of trastuzumab for HER2-positive early breast cancer is an initial dose of 8 mg/kg IV followed by 6 mg/kg IV every three weeks for one year.”
 
 3. **Evidence Integration**:
-   - Use the **First Chunks** to understand the general context and scope of the guideline
-   - Use the **Random Chunks** to find specific clinical details and recommendations
-   - You may combine evidence from multiple chunks (first or random) when generating each claim
-   - If tables or diagrams are provided, **at least one claim** (general or detailed) must be directly supported by information from those tables or diagrams
-   - Ensure claims are factual and directly derivable from the provided evidence
+   - Use disease-specific information where applicable.
+   - Use **First Chunks** to understand the general context and scope.
+   - Use **Targeted Chunks** to identify specific recommendations and details.
+   - You may combine evidence from multiple chunks.
+   - If targeted tables or diagrams are provided, **at least one claim** (general or detailed) must be directly supported by these.
+   - All claims must be factual and directly derivable from the provided evidence.
 
-4. **Claim Quality**:
-   - Claims should be clear, concise, and clinically relevant
-   - Avoid vague or ambiguous statements
-   - Each claim should represent a distinct piece of clinical information
-   - Claims should be formatted as declarative statements
+4. **Claim Quality Requirements**:
+   - Claims must be clear, concise, clinically relevant, and written as declarative statements.
+   - Avoid vague or ambiguous wording.
+   - Each claim should represent a distinct piece of clinical information.
 
-**Return Format (JSON)**
-Respond with a valid JSON object using **exactly** the following structure:
+**Return Format (JSON)**  
+Respond with a valid JSON object using **exactly** this structure:
 {{
   "general_claims": {{
     "0": "general claim based on the provided chunks",
@@ -78,8 +83,8 @@ CLAIMS_GENERATION_USER_MESSAGE_TEMPLATE = """
 ## First Chunks (General Context):
 {first_chunks_text}
 
-## Random Chunks (Additional Samples):
-{random_chunks_text}
+## Targeted Chunks (Additional Samples):
+{target_chunks_text}
 
 {tables_section}
 
