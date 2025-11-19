@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 # Import minimal helpers from existing query_chroma.py
-from query_chroma.query_chroma import (
+from lab.guideline_embeddings.query_chroma.query_chroma import (
     embed_query,
     flatten_result,
     get_client,
@@ -23,7 +23,7 @@ from query_chroma.query_chroma import (
     load_embedder,
     search_one_section,
 )
-from query_chroma.query_rerankers import rerank_guidelines
+from lab.guideline_embeddings.query_chroma.query_rerankers import rerank_guidelines
 
 
 @dataclass

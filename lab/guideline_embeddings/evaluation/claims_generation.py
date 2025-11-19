@@ -37,21 +37,21 @@ You will be provided with:
 Generate **6 general claims** and **6 detailed claims** based on all provided content.
 
 # General Instructions
-
-1. All claims must be **derived from the Targeted Chunks**, but framed within the correct **clinical context** extracted from the First Chunks (e.g., disease, stage, population, or setting).
-2. Use the **First Chunks** to establish the overarching disease or clinical condition, and use the **Targeted Chunks** for specific facts and recommendations. You may combine evidence from multiple chunks.
-3. If targeted tables or diagrams are provided, **at least one claim** must be directly supported by them.
-4. Claims must be **strictly factual**, directly traceable to the provided content, and **must not** mention guideline metadata (organization names, versions, years, panels, or document structure).
-5. Claims must be clear, concise, clinically relevant, and written as short declarative statements (one or two sentences maximum). Each claim must convey a distinct clinical fact, avoid vague or ambiguous language, and must be paraphrased in your own words using appropriate synonyms. Do not copy or quote sentences from the chunks verbatim.
+- If the guideline focuses on a specific **disease or group of diseases**, this should be **explicitly mentioned in the claim**. You may use synonyms or alternate names for the disease where appropriate, but variation is optional—feel free to **mix direct terms and synonyms naturally** across different claims.
+- All claims must be **derived from the Targeted Chunks**, but framed within the correct **clinical context** extracted from the First Chunks (e.g., disease, stage, population, or clinical condition).
+- Use the **First Chunks** to establish the overarching disease or clinical condition, and use the **Targeted Chunks** for specific facts and recommendations. You may combine evidence from multiple chunks.
+- If targeted tables or diagrams are provided, **at least two claims** must be directly supported by them.
+- Claims must be **strictly factual**, directly traceable to the provided content, and **must not** mention guideline metadata (organization names, versions, years, panels, or document structure).
+- Claims must be **clear, concise, clinically relevant**, and written as **short declarative statements** (one or two sentences maximum). Each claim must convey a **distinct clinical fact**, avoid vague or ambiguous language, and must be paraphrased in your own words using appropriate synonyms. **Do not copy or quote** sentences from the chunks verbatim.
 
 # Claim-Type Instructions
 
-## A. General Claims
+## General Claims
 - Broad, high-level statements capturing key recommendations or principles.
 - Include the **disease(s) or clinical condition(s)** when relevant, inferred from the First Chunks if necessary.
 - Must remain fully supported by the Targeted Chunks.
 
-## B. Detailed Claims
+## Detailed Claims
 - Specific statements including granular clinical details such as dosages, treatment schedules, procedures, or population criteria.
 - Include the **disease(s) or clinical condition(s)** when relevant, inferred from the First Chunks if necessary.
 - Must directly reflect the detailed information found in the Targeted Chunks.
@@ -98,7 +98,7 @@ CLAIMS_GENERATION_USER_MESSAGE_TEMPLATE = """
 {diagrams_section}
 
 # Your Task:
-Based on the content provided above, generate 6 general claims and 6 detailed claims in the specified JSON format.
+Based on the content provided above, generate 6 general claims and 6 detailed claims in the specified JSON format, attending to all instructions provided.
 """
 
 CLAIMS_GENERATION_PROMPT = Prompt(

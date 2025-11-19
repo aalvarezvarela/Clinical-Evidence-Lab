@@ -49,6 +49,7 @@ class ClaimEvaluation:
     top3: int
     top5: int
     top10: int
+    top10_pdfs_retrieved: List[str] = field(default_factory=list)  # List of top-10 PDFs retrieved
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -62,6 +63,7 @@ class ClaimEvaluation:
             "top3": self.top3,
             "top5": self.top5,
             "top10": self.top10,
+            "top10_pdfs_retrieved": self.top10_pdfs_retrieved,
         }
 
 
@@ -116,8 +118,8 @@ class PDFEvaluation:
     pdf_name: str
     full_pipeline_general: ClaimTypeResults
     full_pipeline_detailed: ClaimTypeResults
-    reranker_general: ClaimTypeResults
-    reranker_detailed: ClaimTypeResults
+    document_level_ranker_general: ClaimTypeResults
+    document_level_ranker_detailed: ClaimTypeResults
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -127,9 +129,9 @@ class PDFEvaluation:
                 "general_claims": self.full_pipeline_general.to_dict(),
                 "detailed_claims": self.full_pipeline_detailed.to_dict(),
             },
-            "reranker": {
-                "general_claims": self.reranker_general.to_dict(),
-                "detailed_claims": self.reranker_detailed.to_dict(),
+            "document_level_ranker": {
+                "general_claims": self.document_level_ranker_general.to_dict(),
+                "detailed_claims": self.document_level_ranker_detailed.to_dict(),
             }
         }
 
@@ -143,9 +145,9 @@ class ClaimsEvaluator:
         model_id: str,
         to_cuda: bool = False,
         top_n_pdfs: int = 5,
-        detail_top_k: int = 60,
+        detail_top_k: int = 100,
         k_expanded: int = 5,
-        top_k_global_search: int = 50,
+        top_k_global_search: int = 100,
         top_k_discovery_threshold: int = 20,
     ):
         """Initialize the evaluator.
@@ -200,13 +202,20 @@ class ClaimsEvaluator:
         Returns:
             ClaimEvaluation with metrics
         """
-        # Find first occurrence of correct PDF
+        # Find first occurrence of correct PDF and collect top-10 PDFs
         chunk_rank_position = None
+        top10_pdfs = []
+        
         for rank, result in enumerate(retrieval_results, 1):
             pdf_name = result.get('pdf_name', result.get('pdf_id', ''))
-            if pdf_name == correct_pdf:
+            
+            # Collect top-10 PDFs
+            if rank <= max_k:
+                top10_pdfs.append(pdf_name)
+            
+            # Find first occurrence of correct PDF
+            if pdf_name == correct_pdf and chunk_rank_position is None:
                 chunk_rank_position = rank
-                break
         
         # Compute top-K booleans
         top1 = 1 if chunk_rank_position and chunk_rank_position <= 1 else 0
@@ -225,6 +234,7 @@ class ClaimsEvaluator:
             top3=top3,
             top5=top5,
             top10=top10,
+            top10_pdfs_retrieved=top10_pdfs,
         )
     
     def evaluate_claims_with_full_pipeline(
@@ -290,19 +300,20 @@ class ClaimsEvaluator:
                 
             except Exception as e:
                 print(f"    ✗ Error evaluating claim {claim_idx}: {e}")
+                raise e
         
         # Compute aggregates
         results.compute_aggregates()
         return results
     
-    def evaluate_claims_with_reranker(
+    def evaluate_claims_with_document_level_ranker(
         self,
         claims: Dict[str, str],
         correct_pdf: str,
         claim_type: str,
         print_output: bool = False
     ) -> ClaimTypeResults:
-        """Evaluate claims using document-level reranker only.
+        """Evaluate claims using document-level ranker only.
         
         Args:
             claims: Dictionary mapping claim indices to claim texts
@@ -357,6 +368,7 @@ class ClaimsEvaluator:
                 
             except Exception as e:
                 print(f"    ✗ Error evaluating claim {claim_idx}: {e}")
+                raise e
         
         # Compute aggregates
         results.compute_aggregates()
@@ -406,10 +418,10 @@ class ClaimsEvaluator:
             print_output=print_output
         )
         
-        # Evaluate with reranker
-        print(f"\n🔹 Reranker Evaluation")
+        # Evaluate with document-level ranker
+        print(f"\n🔹 Document-Level Ranker Evaluation")
         print(f"  General claims:")
-        reranker_general = self.evaluate_claims_with_reranker(
+        document_level_ranker_general = self.evaluate_claims_with_document_level_ranker(
             claims=general_claims,
             correct_pdf=pdf_name,
             claim_type="general",
@@ -417,7 +429,7 @@ class ClaimsEvaluator:
         )
         
         print(f"\n  Detailed claims:")
-        reranker_detailed = self.evaluate_claims_with_reranker(
+        document_level_ranker_detailed = self.evaluate_claims_with_document_level_ranker(
             claims=detailed_claims,
             correct_pdf=pdf_name,
             claim_type="detailed",
@@ -429,8 +441,8 @@ class ClaimsEvaluator:
             pdf_name=pdf_name,
             full_pipeline_general=full_pipeline_general,
             full_pipeline_detailed=full_pipeline_detailed,
-            reranker_general=reranker_general,
-            reranker_detailed=reranker_detailed,
+            document_level_ranker_general=document_level_ranker_general,
+            document_level_ranker_detailed=document_level_ranker_detailed,
         )
         
         # Print summary
@@ -450,11 +462,11 @@ class ClaimsEvaluator:
         print(f"  Detailed Claims:")
         self._print_claim_type_summary(pdf_eval.full_pipeline_detailed)
         
-        print(f"\n📊 Reranker Results:")
+        print(f"\n📊 Document-Level Ranker Results:")
         print(f"  General Claims:")
-        self._print_claim_type_summary(pdf_eval.reranker_general)
+        self._print_claim_type_summary(pdf_eval.document_level_ranker_general)
         print(f"  Detailed Claims:")
-        self._print_claim_type_summary(pdf_eval.reranker_detailed)
+        self._print_claim_type_summary(pdf_eval.document_level_ranker_detailed)
     
     def _print_claim_type_summary(self, results: ClaimTypeResults):
         """Print summary for one claim type."""
@@ -472,7 +484,7 @@ def evaluate_claims_file(
     output_dir: str,
     to_cuda: bool = False,
     print_output: bool = True
-) -> str:
+) -> dict:
     """Evaluate a single claims file and save results.
     
     Args:
@@ -503,12 +515,11 @@ def evaluate_claims_file(
     os.makedirs(output_dir, exist_ok=True)
     basename = os.path.basename(claims_file).replace('_claims.json', '_evaluation.json')
     output_path = os.path.join(output_dir, basename)
-    
     with open(output_path, 'w', encoding='utf-8') as f:
         json.dump(pdf_eval.to_dict(), f, indent=2, ensure_ascii=False)
     
     print(f"\n✓ Saved evaluation to: {output_path}")
-    return output_path
+    return pdf_eval.to_dict()
 
 
 def batch_evaluate_claims(
@@ -517,7 +528,6 @@ def batch_evaluate_claims(
     chroma_dir: str,
     model_id: str,
     to_cuda: bool = False,
-    max_files: Optional[int] = None,
     print_output: bool = True
 ) -> Dict[str, str]:
     """Batch evaluate all claims files in a directory.
@@ -539,9 +549,6 @@ def batch_evaluate_claims(
     # Get all claims files
     claims_files = glob.glob(os.path.join(input_dir, "*_claims.json"))
     
-    if max_files:
-        claims_files = claims_files[:max_files]
-    
     print(f"Processing {len(claims_files)} claims files...")
     print(f"Input directory: {input_dir}")
     print(f"Output directory: {output_dir}")
@@ -560,25 +567,25 @@ def batch_evaluate_claims(
         basename = os.path.basename(claims_file)
         print(f"\n[{i}/{len(claims_files)}] Processing: {basename}")
         
-        try:
+        # try:
             # Evaluate
-            pdf_eval = evaluator.evaluate_pdf_claims(
-                claims_file=claims_file,
-                print_output=print_output
-            )
+        pdf_eval = evaluator.evaluate_pdf_claims(
+            claims_file=claims_file,
+            print_output=print_output
+        )
+        
+        # Save results
+        output_basename = basename.replace('_claims.json', '_evaluation.json')
+        output_path = os.path.join(output_dir, output_basename)
+        
+        with open(output_path, 'w', encoding='utf-8') as f:
+            json.dump(pdf_eval.to_dict(), f, indent=2, ensure_ascii=False)
+        
+        saved_files[pdf_eval.pdf_name] = output_path
+        print(f"  ✓ Saved to: {output_path}")
             
-            # Save results
-            output_basename = basename.replace('_claims.json', '_evaluation.json')
-            output_path = os.path.join(output_dir, output_basename)
-            
-            with open(output_path, 'w', encoding='utf-8') as f:
-                json.dump(pdf_eval.to_dict(), f, indent=2, ensure_ascii=False)
-            
-            saved_files[pdf_eval.pdf_name] = output_path
-            print(f"  ✓ Saved to: {output_path}")
-            
-        except Exception as e:
-            print(f"  ✗ Error processing {basename}: {e}")
+        # except Exception as e:
+        #     print(f"  ✗ Error processing {basename}: {e}")
     
     print("\n" + "=" * 80)
     print(f"Completed! Evaluated {len(saved_files)} files")
@@ -599,22 +606,21 @@ if __name__ == "__main__":
     # Example: Evaluate single file
     single_file = f"{input_directory}/kaposi_claims.json"
     
-    evaluate_claims_file(
-        claims_file=single_file,
-        chroma_dir=CHROMA_DIR,
-        model_id=MODEL_ID,
-        output_dir=output_directory,
-        to_cuda=False,
-        print_output=True
-    )
-    
-    # Example: Batch evaluate (uncomment to use)
-    # batch_evaluate_claims(
-    #     input_dir=input_directory,
-    #     output_dir=output_directory,
+    # result = evaluate_claims_file(
+    #     claims_file=single_file,
     #     chroma_dir=CHROMA_DIR,
     #     model_id=MODEL_ID,
-    #     to_cuda=False,
-    #     max_files=5,
-    #     print_output=False
+    #     output_dir=output_directory,
+    #     to_cuda=True,
+    #     print_output=True
     # )
+    
+    # Example: Batch evaluate (uncomment to use)
+    batch_evaluate_claims(
+        input_dir=input_directory,
+        output_dir=output_directory,
+        chroma_dir=CHROMA_DIR,
+        model_id=MODEL_ID,
+        to_cuda=True,
+        print_output=False
+    )
