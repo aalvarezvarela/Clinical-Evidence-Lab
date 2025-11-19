@@ -8,15 +8,21 @@ from typing import Any, Dict, List, Optional
 
 import openai
 
+import dotenv
+import sys
+dotenv.load_dotenv()
 
-from prompts.Prompt import Prompt
+REPO_PATH = os.getenv("REPO_PATH", "")
+sys.path.append(REPO_PATH)
+
+from src.prompts.Prompt import Prompt
 
 # ------------------------------------------------------------------------------
 # Prompts and Schema
 # ------------------------------------------------------------------------------
 
 CLAIMS_GENERATION_SYSTEM_MESSAGE = """
-You are a clinical medical expert tasked with generating clinical claims from official clinical guideline content.
+You are a clinical medical expert tasked with generating brief clinical claims from official clinical guideline content.
 
 You will be provided with:
 - **First Chunks**: Initial sequential passages that provide general context and foundational information about the guideline. Use this context as a framework for generating claims.
@@ -24,20 +30,25 @@ You will be provided with:
 - **Targeted Tables**: Structured data extracted from the guideline (if available).
 - **Targeted Diagrams Content**: Diagram text conversions for interpretability (if available).
 
+**Task:**
 Your task is to generate **6 general claims** and **6 detailed claims** based on all provided content.
 
 **Instructions:**
+1. All claims must be **about the information contained in the Targeted Chunks**, but they must be framed within the correct **clinical context** derived from the First Chunks (e.g., specifying the relevant disease, stage, patient population, or clinical setting, if stated).
 
-1. **General Claims**:
+2. **General Claims**:
    - Broad, high-level statements that capture key recommendations, principles, or facts from the guideline.
+    - Include the disease or diseases when applicable, inferred from the general context if needed. 
+
    - Must be clinically meaningful and verifiable from the evidence.
    - Example: “Trastuzumab is recommended for HER2-positive early breast cancer to improve disease-free survival.”
 
-2. **Detailed Claims**:
+3. **Detailed Claims**:
    - More specific, incorporating exact dosages, patient populations, contraindications, monitoring parameters, or other granular details.
+   - Include the disease or diseases when applicable, infered from the general context if needed. 
    - Example: “The recommended dosage of trastuzumab for HER2-positive early breast cancer is an initial dose of 8 mg/kg IV followed by 6 mg/kg IV every three weeks for one year.”
 
-3. **Evidence Integration**:
+4. **Evidence Integration**:
    - Use disease-specific information where applicable.
    - Use **First Chunks** to understand the general context and scope.
    - Use **Targeted Chunks** to identify specific recommendations and details.
@@ -45,8 +56,9 @@ Your task is to generate **6 general claims** and **6 detailed claims** based on
    - If targeted tables or diagrams are provided, **at least one claim** (general or detailed) must be directly supported by these.
    - All claims must be factual and directly derivable from the provided evidence.
 
-4. **Claim Quality Requirements**:
-   - Claims must be clear, concise, clinically relevant, and written as declarative statements.
+5. **Claim Quality Requirements**:
+   - Claims must be clear, concise, clinically relevant, and written as declarative statements.  
+   - Claims must be **short**: one or two sentences maximum.
    - Avoid vague or ambiguous wording.
    - Each claim should represent a distinct piece of clinical information.
 
@@ -240,11 +252,11 @@ def generate_claims_from_data(
     
     # Get separate chunks
     first_chunks = data.get('first_chunks', [])
-    random_chunks = data.get('random_chunks', [])
+    target_chunks = data.get('targeted_chunks', [])
     tables = data.get('tables', [])
     diagrams = data.get('diagrams', [])
     
-    if not first_chunks and not random_chunks:
+    if not first_chunks and not target_chunks:
         return {
             "error": "No chunks available for claim generation",
             "pdf_name": pdf_name,
@@ -254,12 +266,12 @@ def generate_claims_from_data(
     
     # Format content for prompt (keep them separate)
     first_chunks_text = format_chunks_for_prompt(first_chunks) if first_chunks else "No first chunks available."
-    random_chunks_text = format_chunks_for_prompt(random_chunks) if random_chunks else "No random chunks available."
+    target_chunks_text = format_chunks_for_prompt(target_chunks) if target_chunks else "No targeted chunks available."
     tables_section = format_tables_for_prompt(tables) if tables else ""
     diagrams_section = format_diagrams_for_prompt(diagrams) if diagrams else ""
     
     if print_output:
-        print(f"🔹 Source data: {len(first_chunks)} first chunks, {len(random_chunks)} random chunks, {len(tables)} tables, {len(diagrams)} diagrams")
+        print(f"🔹 Source data: {len(first_chunks)} first chunks, {len(target_chunks)} targeted chunks, {len(tables)} tables, {len(diagrams)} diagrams")
         print(f"🔹 Using model: {inference_model}")
     
     # Prepare the prompt (following guideline_evidence_checker.py pattern)
@@ -269,7 +281,7 @@ def generate_claims_from_data(
     messages = prompt_obj.create_completion_messages_for_api_call(
         pdf_name=pdf_name,
         first_chunks_text=first_chunks_text,
-        random_chunks_text=random_chunks_text,
+        target_chunks_text=target_chunks_text,
         tables_section=tables_section,
         diagrams_section=diagrams_section
     )
@@ -281,7 +293,7 @@ def generate_claims_from_data(
             messages=messages,
             temperature=temperature,
             service_tier=service_tier,
-            max_completion_tokens=2000,
+            # max_completion_tokens=20000,
             response_format={"type": "json_schema", "json_schema": OUTPUT_JSON_SCHEMA_CLAIMS}
         )
         
@@ -311,7 +323,7 @@ def generate_claims_from_data(
                 "raw_response": raw_response,
                 "source_data_summary": {
                     "num_first_chunks": len(first_chunks),
-                    "num_random_chunks": len(random_chunks),
+                    "num_targeted_chunks": len(target_chunks),
                     "num_tables": len(tables),
                     "num_diagrams": len(diagrams)
                 }
@@ -343,9 +355,9 @@ def generate_claims_from_data(
 
 def generate_claims_from_json_file(
     json_file_path: str,
-    inference_model: str = "gpt-4o",
-    temperature: float = 0.7,
-    service_tier: str = "default",
+    inference_model: str = "gpt-5",
+    temperature: float = 1,
+    service_tier: str = "flex",
     print_output: bool = False
 ) -> Dict[str, Any]:
     """
@@ -380,9 +392,9 @@ def generate_claims_from_json_file(
 def process_all_json_files(
     input_dir: str,
     output_dir: str,
-    inference_model: str = "gpt-4o",
-    temperature: float = 0.7,
-    service_tier: str = "default",
+    inference_model: str = "gpt-5",
+    temperature: float = 1,
+    service_tier: str = "flex",
     max_files: Optional[int] = None
 ) -> Dict[str, str]:
     """
@@ -456,14 +468,11 @@ def process_all_json_files(
 
 if __name__ == "__main__":
     # Example usage: process all JSON files in 'input_data' and save to 'output_claims'
-    input_directory = "input_data"
-    output_directory = "output_claims"
+    input_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/row_text"
+    output_directory = f"{REPO_PATH}/output_claims"
     
     process_all_json_files(
         input_dir=input_directory,
         output_dir=output_directory,
-        inference_model="gpt-4o",
-        temperature=0.7,
-        service_tier="default",
-        max_files=None  # Process all files
+        service_tier='default'
     )

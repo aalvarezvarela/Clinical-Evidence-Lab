@@ -107,7 +107,7 @@ def get_sample_data_from_pdf(
         num_diagrams: Number of expanded/diagram entries to retrieve (default: 2)
         
     Returns:
-        Dictionary with keys: 'first_chunks', 'random_chunks', 'tables', 'expanded'
+        Dictionary with keys: 'first_chunks', 'targeted_chunks', 'tables', 'expanded'
         Each value is a list of dictionaries containing 'id', 'document', 'metadata', 'section'
     """
     client = get_client(chroma_dir)
@@ -115,7 +115,7 @@ def get_sample_data_from_pdf(
     
     result = {
         'first_chunks': [],
-        'random_chunks': [],
+        'targeted_chunks': [],
         'tables': [],
         'diagrams': []
     }
@@ -153,14 +153,14 @@ def get_sample_data_from_pdf(
                 random_indices = random.sample(remaining_indices, num_random_to_get)
                 
                 for idx in random_indices:
-                    result['random_chunks'].append({
+                    result['targeted_chunks'].append({
                         'id': all_chunk_ids[idx],
                         'document': all_chunk_docs[idx],
                         'metadata': all_chunk_metas[idx],
                         'section': 'chunks'
                     })
             
-            print(f"Retrieved {len(result['first_chunks'])} first chunks and {len(result['random_chunks'])} random chunks")
+            print(f"Retrieved {len(result['first_chunks'])} first chunks and {len(result['targeted_chunks'])} random chunks")
     
     except Exception as e:
         print(f"Error retrieving chunks: {e}")
@@ -247,7 +247,7 @@ def save_pdf_data(
         'data': data,
         'summary': {
             'first_chunks': len(data.get('first_chunks', [])),
-            'random_chunks': len(data.get('random_chunks', [])),
+            'targeted_chunks': len(data.get('targeted_chunks', [])),
             'tables': len(data.get('tables', [])),
             'diagrams': len(data.get('diagrams', []))
         }
@@ -264,8 +264,8 @@ def process_all_pdfs(
     chroma_dir: str = CHROMA_DB_PATH,
     output_dir: str = f"{REPO_PATH}/data/clinical_guideline_evaluation/row_text",
     num_first_chunks: int = 3,
-    num_random_chunks: int = 5,
-    num_tables: int = 2,
+    num_random_chunks: int = 8,
+    num_tables: int = 3,
     num_diagrams: int = 2,
 ) -> Dict[str, str]:
     """
