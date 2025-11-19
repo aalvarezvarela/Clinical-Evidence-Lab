@@ -5,32 +5,48 @@ from typing import Union
 
 def parser_api_response_as_python_dict(json_string: str) -> dict:
 	"""Parses the response string into a Python dictionary.
-	It also ensures that the values are treated as Python literals.
+	It also ensures that the keys and values are treated as Python literals.
 	E.g "True" -> True, "False" -> False, "None" -> None
 	or "[1, 2, 3]" -> [1, 2, 3] (list of integers)
+	or "123" -> 123 (int), "3.14" -> 3.14 (float)
 
 	Args:
 		json_string (str): The response string to parse.
 
 	Returns:
 		dict: The parsed response as a Python dictionary. It contains the names of the fields 
-			extracted as keys, and the values extracted as values.
-			Example: {'Attribute_name_1': Attribute_value_1, ...}
+			extracted as keys (converted to literals if numeric), and the values extracted as values.
+			Example: {0: Attribute_value_0, 1: Attribute_value_1, ...} or 
+			{'Attribute_name_1': Attribute_value_1, ...}
 	"""
 
 	parsed_object = extract_json_from_string(json_string)
 
-	# Ensure that the values are treated as Python literals
+	# Ensure that both keys and values are treated as Python literals
+	converted_object = {}
 	for key, value in parsed_object.items():
+		# Convert key if it's a string representation of a number
+		converted_key = key
+		if isinstance(key, str):
+			try:
+				converted_key = ast.literal_eval(key)
+			except (ValueError, SyntaxError):
+				# If the key is not a Python literal, keep it as a string
+				pass
+		
+		# Convert value if it's a string representation of a literal
+		converted_value = value
 		if isinstance(value, str):
 			try:
 				# This parses the value as a Python literal
-				parsed_object[key] = ast.literal_eval(value)
+				converted_value = ast.literal_eval(value)
 			except (ValueError, SyntaxError):
 				# If the value is not a Python literal, keep it as a string
 				pass
+		
+		converted_object[converted_key] = converted_value
 
-	return parsed_object
+	return converted_object
 
 
 def extract_json_from_string(json_string: Union[str, dict]) -> dict:

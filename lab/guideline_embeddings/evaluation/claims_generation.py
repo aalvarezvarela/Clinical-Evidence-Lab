@@ -42,7 +42,7 @@ Generate **6 general claims** and **6 detailed claims** based on all provided co
 2. Use the **First Chunks** to establish the overarching disease or clinical condition, and use the **Targeted Chunks** for specific facts and recommendations. You may combine evidence from multiple chunks.
 3. If targeted tables or diagrams are provided, **at least one claim** must be directly supported by them.
 4. Claims must be **strictly factual**, directly traceable to the provided content, and **must not** mention guideline metadata (organization names, versions, years, panels, or document structure).
-5. Claims must be **clear, concise, clinically relevant**, and written as **short declarative statements** (one or two sentences maximum). Each claim must convey a **distinct** clinical fact and avoid vague or ambiguous language.
+5. Claims must be clear, concise, clinically relevant, and written as short declarative statements (one or two sentences maximum). Each claim must convey a distinct clinical fact, avoid vague or ambiguous language, and must be paraphrased in your own words using appropriate synonyms. Do not copy or quote sentences from the chunks verbatim.
 
 # Claim-Type Instructions
 
@@ -90,7 +90,7 @@ CLAIMS_GENERATION_USER_MESSAGE_TEMPLATE = """
 ## First Chunks (General Context):
 {first_chunks_text}
 
-## Targeted Chunks (Additional Samples):
+## Targeted Chunks:
 {target_chunks_text}
 
 {tables_section}
@@ -216,9 +216,9 @@ def format_diagrams_for_prompt(diagrams: List[Dict[str, Any]]) -> str:
 def generate_claims_from_data(
     pdf_name: str,
     data: Dict[str, List[Dict[str, Any]]],
-    inference_model: str = "gpt-5",
+    inference_model: str,
     temperature: float = 1,
-    service_tier: str = "flex",
+    service_tier: str = "default",
     print_output: bool = False
 ) -> Dict[str, Any]:
     """
@@ -312,7 +312,6 @@ def generate_claims_from_data(
             "pdf_name": pdf_name,
             "general_claims": claims_result["general_claims"],
             "detailed_claims": claims_result["detailed_claims"],
-            "raw_response": raw_response,
             "source_data_summary": {
                 "num_first_chunks": len(first_chunks),
                 "num_targeted_chunks": len(target_chunks),
@@ -339,9 +338,9 @@ def generate_claims_from_data(
 
 def generate_claims_from_json_file(
     json_file_path: str,
-    inference_model: str = "gpt-5",
+    inference_model: str,
     temperature: float = 1,
-    service_tier: str = "flex",
+    service_tier: str = "default",
     print_output: bool = False
 ) -> Dict[str, Any]:
     """
@@ -376,9 +375,9 @@ def generate_claims_from_json_file(
 def process_all_json_files(
     input_dir: str,
     output_dir: str,
-    inference_model: str = "gpt-5",
+    inference_model: str,
     temperature: float = 1,
-    service_tier: str = "flex",
+    service_tier: str = "default",
     max_files: Optional[int] = None,
     stop_after: Optional[int] = None
 ) -> Dict[str, str]:
@@ -391,8 +390,8 @@ def process_all_json_files(
         inference_model: OpenAI model to use
         temperature: Temperature for generation
         service_tier: OpenAI service tier
-        max_files: Maximum number of files to process (None for all)
-        stop_after: Stop after successfully processing this many files (None for no limit)
+        max_files: Total limit of claims files (stop if we already have this many)
+        stop_after: Number of files to process in this run (None for no limit)
         
     Returns:
         Dictionary mapping PDF names to their output file paths
@@ -402,28 +401,48 @@ def process_all_json_files(
     # Create output directory if it doesn't exist
     os.makedirs(output_dir, exist_ok=True)
     
-    # Get all JSON files
-    json_files = glob.glob(os.path.join(input_dir, "*.json"))
+    # Count existing claims files
+    existing_claims = glob.glob(os.path.join(output_dir, "*_claims.json"))
+    existing_count = len(existing_claims)
     
-    if max_files:
-        json_files = json_files[:max_files]
+    # Check if we've already reached max_files limit
+    if max_files and existing_count >= max_files:
+        print(f"✓ Already reached the limit of {max_files} claims files ({existing_count} existing)")
+        return {}
     
-    print(f"Processing up to {len(json_files)} JSON files...")
+    # Get all JSON files (exclude claims files)
+    json_files = [f for f in glob.glob(os.path.join(input_dir, "*.json")) 
+                  if not f.endswith("_claims.json")]
+    
+    # Limit to stop_after files for this run
     if stop_after:
-        print(f"Will stop after successfully processing {stop_after} files")
+        json_files = json_files[:stop_after]
+    
+    print(f"Found {existing_count} existing claims files in output directory")
+    if max_files:
+        print(f"Total limit: {max_files} claims files")
+    print(f"Processing up to {len(json_files)} JSON files in this run...")
+    if stop_after:
+        print(f"Will stop after processing {stop_after} files (or reaching total limit)")
     print(f"Input directory: {input_dir}")
     print(f"Output directory: {output_dir}")
     print("=" * 80)
     
     saved_files = {}
     processed_count = 0
+    total_count = existing_count
     
     for i, json_file in enumerate(json_files, 1):
         basename = os.path.basename(json_file)
         
-        # Check if we should stop
+        # Check if we've reached max_files total limit
+        if max_files and total_count >= max_files:
+            print(f"\n✓ Reached total limit of {max_files} claims files")
+            break
+        
+        # Check if we should stop processing in this run
         if stop_after and processed_count >= stop_after:
-            print(f"\n✓ Reached stop limit of {stop_after} successfully processed files")
+            print(f"\n✓ Processed {stop_after} files in this run")
             break
         
         # Check if output file already exists
@@ -456,14 +475,15 @@ def process_all_json_files(
             
             saved_files[result['pdf_name']] = output_path
             processed_count += 1
+            total_count += 1
             print(f"  ✓ Saved to: {output_path}")
             
         except Exception as e:
             print(f"  ✗ Error processing {basename}: {e}")
     
     print("\n" + "=" * 80)
-    print(f"Completed! Successfully processed {processed_count} files")
-    print(f"Total files saved: {len(saved_files)}")
+    print(f"Completed! Processed {processed_count} files in this run")
+    print(f"Total claims files now: {total_count}")
     print(f"Claims saved to: {output_dir}")
     
     return saved_files
@@ -474,12 +494,13 @@ def process_all_json_files(
 
 if __name__ == "__main__":
     # Example usage: process all JSON files in 'input_data' and save to 'output_claims'
-    input_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/row_text/"
+    input_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/raw_text/"
     output_directory = input_directory
     
     process_all_json_files(
         input_dir=input_directory,
         output_dir=output_directory,
+        inference_model='gpt-5',
         service_tier='flex',
-        stop_after=5
+        max_files=75,
     )
