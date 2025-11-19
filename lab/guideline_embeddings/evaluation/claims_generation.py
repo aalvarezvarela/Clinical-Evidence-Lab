@@ -4,17 +4,18 @@ Claims generation utilities for creating clinical claims from guideline data.
 """
 import json
 import os
+import sys
 from typing import Any, Dict, List, Optional
 
+import dotenv
 import openai
 
-import dotenv
-import sys
 dotenv.load_dotenv()
 
 REPO_PATH = os.getenv("REPO_PATH", "")
 sys.path.append(REPO_PATH)
 
+from lab.utils.parse_api_json import parser_api_response_as_python_dict
 from src.prompts.Prompt import Prompt
 
 # ------------------------------------------------------------------------------
@@ -22,48 +23,42 @@ from src.prompts.Prompt import Prompt
 # ------------------------------------------------------------------------------
 
 CLAIMS_GENERATION_SYSTEM_MESSAGE = """
+# Role
 You are a clinical medical expert tasked with generating brief clinical claims from official clinical guideline content.
 
+# Input Data
 You will be provided with:
 - **First Chunks**: Initial sequential passages that provide general context and foundational information about the guideline. Use this context as a framework for generating claims.
 - **Targeted Chunks**: Additional sampled passages from other parts of the guideline that contain specific details.
 - **Targeted Tables**: Structured data extracted from the guideline (if available).
 - **Targeted Diagrams Content**: Diagram text conversions for interpretability (if available).
 
-**Task:**
-Your task is to generate **6 general claims** and **6 detailed claims** based on all provided content.
+# Task
+Generate **6 general claims** and **6 detailed claims** based on all provided content.
 
-**Instructions:**
-1. All claims must be **about the information contained in the Targeted Chunks**, but they must be framed within the correct **clinical context** derived from the First Chunks (e.g., specifying the relevant disease, stage, patient population, or clinical setting, if stated).
+# General Instructions
 
-2. **General Claims**:
-   - Broad, high-level statements that capture key recommendations, principles, or facts from the guideline.
-    - Include the disease or diseases when applicable, inferred from the general context if needed. 
+1. All claims must be **derived from the Targeted Chunks**, but framed within the correct **clinical context** extracted from the First Chunks (e.g., disease, stage, population, or setting).
+2. Use the **First Chunks** to establish the overarching disease or clinical condition, and use the **Targeted Chunks** for specific facts and recommendations. You may combine evidence from multiple chunks.
+3. If targeted tables or diagrams are provided, **at least one claim** must be directly supported by them.
+4. Claims must be **strictly factual**, directly traceable to the provided content, and **must not** mention guideline metadata (organization names, versions, years, panels, or document structure).
+5. Claims must be **clear, concise, clinically relevant**, and written as **short declarative statements** (one or two sentences maximum). Each claim must convey a **distinct** clinical fact and avoid vague or ambiguous language.
 
-   - Must be clinically meaningful and verifiable from the evidence.
-   - Example: “Trastuzumab is recommended for HER2-positive early breast cancer to improve disease-free survival.”
+# Claim-Type Instructions
 
-3. **Detailed Claims**:
-   - More specific, incorporating exact dosages, patient populations, contraindications, monitoring parameters, or other granular details.
-   - Include the disease or diseases when applicable, infered from the general context if needed. 
-   - Example: “The recommended dosage of trastuzumab for HER2-positive early breast cancer is an initial dose of 8 mg/kg IV followed by 6 mg/kg IV every three weeks for one year.”
+## A. General Claims
+- Broad, high-level statements capturing key recommendations or principles.
+- Include the **disease(s) or clinical condition(s)** when relevant, inferred from the First Chunks if necessary.
+- Must remain fully supported by the Targeted Chunks.
 
-4. **Evidence Integration**:
-   - Use disease-specific information where applicable.
-   - Use **First Chunks** to understand the general context and scope.
-   - Use **Targeted Chunks** to identify specific recommendations and details.
-   - You may combine evidence from multiple chunks.
-   - If targeted tables or diagrams are provided, **at least one claim** (general or detailed) must be directly supported by these.
-   - All claims must be factual and directly derivable from the provided evidence.
+## B. Detailed Claims
+- Specific statements including granular clinical details such as dosages, treatment schedules, procedures, or population criteria.
+- Include the **disease(s) or clinical condition(s)** when relevant, inferred from the First Chunks if necessary.
+- Must directly reflect the detailed information found in the Targeted Chunks.
 
-5. **Claim Quality Requirements**:
-   - Claims must be clear, concise, clinically relevant, and written as declarative statements.  
-   - Claims must be **short**: one or two sentences maximum.
-   - Avoid vague or ambiguous wording.
-   - Each claim should represent a distinct piece of clinical information.
-
-**Return Format (JSON)**  
+# Return Format (JSON)
 Respond with a valid JSON object using **exactly** this structure:
+
 {{
   "general_claims": {{
     "0": "general claim based on the provided chunks",
@@ -83,7 +78,7 @@ Respond with a valid JSON object using **exactly** this structure:
   }}
 }}
 
-Ensure that your output is **strictly valid JSON** and that **no additional text** appears outside the JSON block.
+**Important**: Ensure that your output is **strictly valid JSON** and that **no additional text** appears outside the JSON block.
 """
 
 CLAIMS_GENERATION_USER_MESSAGE_TEMPLATE = """
@@ -151,7 +146,6 @@ OUTPUT_JSON_SCHEMA_CLAIMS = {
         "additionalProperties": False
     }
 }
-
 
 # ------------------------------------------------------------------------------
 # Data Formatting Functions
@@ -232,7 +226,7 @@ def generate_claims_from_data(
     
     Args:
         pdf_name: Name of the PDF guideline
-        data: Dictionary with 'first_chunks', 'random_chunks', 'tables', 'diagrams'
+        data: Dictionary with 'first_chunks', 'targeted_chunks', 'tables', 'diagrams'
         inference_model: OpenAI model to use for generation
         temperature: Temperature for model generation (higher = more creative)
         service_tier: OpenAI service tier
@@ -304,40 +298,30 @@ def generate_claims_from_data(
         
         if not raw_response:
             raise ValueError("Received empty response from the model.")
-        
-        raw_response = raw_response.strip()
-        
+                
         # Parse and validate the JSON response
-        try:
-            claims_result = json.loads(raw_response)
-            
-            # Validate structure
-            if "general_claims" not in claims_result or "detailed_claims" not in claims_result:
-                raise ValueError("Response missing required claim types")
-            
-            # Return complete result
-            return {
-                "pdf_name": pdf_name,
-                "general_claims": claims_result["general_claims"],
-                "detailed_claims": claims_result["detailed_claims"],
-                "raw_response": raw_response,
-                "source_data_summary": {
-                    "num_first_chunks": len(first_chunks),
-                    "num_targeted_chunks": len(target_chunks),
-                    "num_tables": len(tables),
-                    "num_diagrams": len(diagrams)
-                }
+        
+        claims_result = parser_api_response_as_python_dict(raw_response.strip())
+        
+        # Validate structure
+        if "general_claims" not in claims_result or "detailed_claims" not in claims_result:
+            raise ValueError("Response missing required claim types")
+        
+        # Return complete result
+        return {
+            "pdf_name": pdf_name,
+            "general_claims": claims_result["general_claims"],
+            "detailed_claims": claims_result["detailed_claims"],
+            "raw_response": raw_response,
+            "source_data_summary": {
+                "num_first_chunks": len(first_chunks),
+                "num_targeted_chunks": len(target_chunks),
+                "num_tables": len(tables),
+                "num_diagrams": len(diagrams)
             }
+        }
             
-        except json.JSONDecodeError as e:
-            print(f"⚠️ Warning: Failed to parse model response as JSON: {e}")
-            return {
-                "error": f"JSON parsing failed: {str(e)}",
-                "pdf_name": pdf_name,
-                "raw_response": raw_response,
-                "general_claims": {},
-                "detailed_claims": {}
-            }
+
     
     except Exception as e:
         print(f"❌ Error calling OpenAI API: {e}")
@@ -395,7 +379,8 @@ def process_all_json_files(
     inference_model: str = "gpt-5",
     temperature: float = 1,
     service_tier: str = "flex",
-    max_files: Optional[int] = None
+    max_files: Optional[int] = None,
+    stop_after: Optional[int] = None
 ) -> Dict[str, str]:
     """
     Process all JSON files in a directory and generate claims for each.
@@ -407,6 +392,7 @@ def process_all_json_files(
         temperature: Temperature for generation
         service_tier: OpenAI service tier
         max_files: Maximum number of files to process (None for all)
+        stop_after: Stop after successfully processing this many files (None for no limit)
         
     Returns:
         Dictionary mapping PDF names to their output file paths
@@ -422,15 +408,32 @@ def process_all_json_files(
     if max_files:
         json_files = json_files[:max_files]
     
-    print(f"Processing {len(json_files)} JSON files...")
+    print(f"Processing up to {len(json_files)} JSON files...")
+    if stop_after:
+        print(f"Will stop after successfully processing {stop_after} files")
     print(f"Input directory: {input_dir}")
     print(f"Output directory: {output_dir}")
     print("=" * 80)
     
     saved_files = {}
+    processed_count = 0
     
     for i, json_file in enumerate(json_files, 1):
         basename = os.path.basename(json_file)
+        
+        # Check if we should stop
+        if stop_after and processed_count >= stop_after:
+            print(f"\n✓ Reached stop limit of {stop_after} successfully processed files")
+            break
+        
+        # Check if output file already exists
+        output_filename = basename.replace('.json', '_claims.json')
+        output_path = os.path.join(output_dir, output_filename)
+        
+        if os.path.exists(output_path):
+            print(f"\n[{i}/{len(json_files)}] Skipping {basename} (already exists)")
+            continue
+        
         print(f"\n[{i}/{len(json_files)}] Processing: {basename}")
         
         try:
@@ -443,21 +446,24 @@ def process_all_json_files(
                 print_output=True
             )
             
-            # Save to output file
-            output_filename = basename.replace('.json', '_claims.json')
-            output_path = os.path.join(output_dir, output_filename)
+            if 'error' in result:
+                print(f"  ✗ Error generating claims: {result['error']}")
+                continue
             
+            # Save to output file
             with open(output_path, 'w', encoding='utf-8') as f:
                 json.dump(result, f, indent=2, ensure_ascii=False)
             
             saved_files[result['pdf_name']] = output_path
+            processed_count += 1
             print(f"  ✓ Saved to: {output_path}")
             
         except Exception as e:
             print(f"  ✗ Error processing {basename}: {e}")
     
     print("\n" + "=" * 80)
-    print(f"Completed! Processed {len(saved_files)}/{len(json_files)} files")
+    print(f"Completed! Successfully processed {processed_count} files")
+    print(f"Total files saved: {len(saved_files)}")
     print(f"Claims saved to: {output_dir}")
     
     return saved_files
@@ -468,11 +474,12 @@ def process_all_json_files(
 
 if __name__ == "__main__":
     # Example usage: process all JSON files in 'input_data' and save to 'output_claims'
-    input_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/row_text"
-    output_directory = f"{REPO_PATH}/output_claims"
+    input_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/row_text/"
+    output_directory = input_directory
     
     process_all_json_files(
         input_dir=input_directory,
         output_dir=output_directory,
-        service_tier='default'
+        service_tier='flex',
+        stop_after=5
     )
