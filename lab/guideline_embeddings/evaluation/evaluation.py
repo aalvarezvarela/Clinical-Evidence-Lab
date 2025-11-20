@@ -562,9 +562,26 @@ def batch_evaluate_claims(
     )
     
     saved_files = {}
+    skipped_files = {}
     
     for i, claims_file in enumerate(claims_files, 1):
         basename = os.path.basename(claims_file)
+        output_basename = basename.replace('_claims.json', '_evaluation.json')
+        output_path = os.path.join(output_dir, output_basename)
+        
+        # Check if evaluation already exists
+        if os.path.exists(output_path):
+            print(f"\n[{i}/{len(claims_files)}] Skipping: {basename} (already evaluated)")
+            # Load existing evaluation to get PDF name
+            try:
+                with open(output_path, 'r', encoding='utf-8') as f:
+                    existing_eval = json.load(f)
+                    skipped_files[existing_eval['pdf_name']] = output_path
+            except Exception as e:
+                print(f"  ⚠ Warning: Could not load existing evaluation: {e}")
+                skipped_files[basename] = output_path
+            continue
+        
         print(f"\n[{i}/{len(claims_files)}] Processing: {basename}")
         
         # try:
@@ -575,9 +592,6 @@ def batch_evaluate_claims(
         )
         
         # Save results
-        output_basename = basename.replace('_claims.json', '_evaluation.json')
-        output_path = os.path.join(output_dir, output_basename)
-        
         with open(output_path, 'w', encoding='utf-8') as f:
             json.dump(pdf_eval.to_dict(), f, indent=2, ensure_ascii=False)
         
@@ -588,10 +602,15 @@ def batch_evaluate_claims(
         #     print(f"  ✗ Error processing {basename}: {e}")
     
     print("\n" + "=" * 80)
-    print(f"Completed! Evaluated {len(saved_files)} files")
+    print(f"Completed!")
+    print(f"  Newly evaluated: {len(saved_files)} files")
+    print(f"  Skipped (already done): {len(skipped_files)} files")
+    print(f"  Total: {len(saved_files) + len(skipped_files)} files")
     print(f"Results saved to: {output_dir}")
     
-    return saved_files
+    # Merge both dictionaries for return
+    all_files = {**saved_files, **skipped_files}
+    return all_files
 
 
 if __name__ == "__main__":

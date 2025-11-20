@@ -489,18 +489,18 @@ def process_all_json_files(
     return saved_files
 
 
-    
-   
-
 if __name__ == "__main__":
     # Example usage: process all JSON files in 'input_data' and save to 'output_claims'
     input_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/raw_text/"
-    output_directory = input_directory
+    output_directory = f"{REPO_PATH}/data/clinical_guideline_evaluation/claims/"
+    
+    if not os.path.exists(output_directory):
+        os.makedirs(output_directory)
     
     process_all_json_files(
         input_dir=input_directory,
         output_dir=output_directory,
         inference_model='gpt-5',
-        service_tier='flex',
-        max_files=75,
+        service_tier='default',
+        max_files=89,
     )
