@@ -52,7 +52,6 @@ def get_collections(client: Any) -> Dict[str, Any]:
     # Try to add diagrams collection, but continue if it doesn't exist or fails
     try:
         collections["diagrams"] = client.get_or_create_collection(name="guidelines_diagrams", metadata={"hnsw:space": "cosine"})
-        print("🔹 Diagrams collection loaded successfully")
     except Exception as e:
         print(f"⚠️  Warning: Could not load diagrams collection: {e}")
         collections["diagrams"] = None
@@ -252,7 +251,6 @@ def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "
         else:
             # Multiple chunks - create pairs for each chunk
             pairs = [(query, chunk) for chunk in chunks]
-            print(f"🔹 Split passage into {len(chunks)} overlapping chunks (original length: {len(tokenizer.encode(passage))} tokens)")
         
         # Encode all pairs for this passage
         encoded = tokenizer.batch_encode_plus(
@@ -280,8 +278,6 @@ def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "
         max_score = max(chunk_scores)
         all_scores.append(max_score)
         
-        if len(chunks) > 1:
-            print(f"🔹 Chunk scores: {[f'{s:.4f}' for s in chunk_scores]} → Max: {max_score:.4f}")
     
     return torch.tensor(all_scores).numpy()
 
@@ -298,7 +294,6 @@ def rerank_with_model(query: str, results: List[Dict[str, Any]],
     result_mapping = []  # To map back to original results
     
     if split_sentences:
-        print("🔹 Splitting chunks into sentences for reranking...")
         for i, result in enumerate(results):
             if result["metadata"].get("section") == "chunks":
                 sentences = split_into_sentences(result["document"])
@@ -362,7 +357,6 @@ def rerank_with_model(query: str, results: List[Dict[str, Any]],
     
     # Sort by reranker score (descending)
     reranked_results.sort(key=lambda x: x["reranker_score"], reverse=True)
-    print(f"🔹 Reranking completed in {time.time() - start_time:.2f} seconds.")
     return reranked_results
 
 def pretty_print(results: list[dict], query: str, show_reranker_score: bool = False) -> None:
@@ -495,7 +489,7 @@ def to_pos_text_category(
 def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top_k: int, 
          pdf_name_filter: Optional[Union[str, List[str]]] = None,
          split_sentences: bool = False, reranker_device: str = 'cuda',
-         reranker_model: str = 'ncbi/MedCPT-Cross-Encoder', print_results: bool = True,
+         reranker_model: str = 'ncbi/MedCPT-Cross-Encoder', print_results: bool = False,
          top_k_tables: Optional[int] = None, top_k_chunks: Optional[int] = None,
          top_k_diagrams: Optional[int] = None, min_representation: int = 2):
     
@@ -507,7 +501,6 @@ def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top
     if top_k_diagrams is None:
         top_k_diagrams = top_k
     
-    print(f"🔹 Query: '{query}' ")
     
     if pdf_name_filter:
         if isinstance(pdf_name_filter, list):
@@ -517,17 +510,12 @@ def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top
     
     # Determine reranker type from model name
     reranker_type = get_reranker_type_from_model(reranker_model)
-    
-    print(f"🔹 Using {reranker_type.upper()} reranker ({reranker_model}) on device: {reranker_device}")
-    if split_sentences:
-        print(f"🔹 Will split chunks into sentences for reranking")
 
     cols = get_collections(client)
     q_emb = query_embedding
 
     # For the new requirements: get top 10 chunks and top 10 tables specifically
    
-    print("🔹 Getting chunks, tables, and diagrams...")
     
     # Get chunks
     chunks_res = search_one_section(cols["chunks"], q_emb, k=top_k_chunks, pdf_name_filter=pdf_name_filter)
@@ -552,9 +540,7 @@ def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top
     
     # Combine all hits
     all_hits = chunks_hits + tables_hits + diagrams_hits
-    
-    print(f"🔹 Retrieved {len(chunks_hits)} chunks, {len(tables_hits)} tables, and {len(diagrams_hits)} diagrams")
-    
+        
     # Sort all hits by distance (ascending - lower distance is better)
     all_hits_sorted = sorted(all_hits, key=lambda x: x["distance"])
     
@@ -572,20 +558,16 @@ def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top
         tables_sorted = sorted(tables_hits, key=lambda x: x["distance"])
         tables_to_add = min(min_representation, len(tables_sorted))
         additional_items.extend(tables_sorted[:tables_to_add])
-        print(f"🔹 Added top {tables_to_add} tables to ensure representation")
     
     if not has_diagrams and diagrams_hits:
         # Add top N diagrams by distance (where N = min_representation)
         diagrams_sorted = sorted(diagrams_hits, key=lambda x: x["distance"])
         diagrams_to_add = min(min_representation, len(diagrams_sorted))
         additional_items.extend(diagrams_sorted[:diagrams_to_add])
-        print(f"🔹 Added top {diagrams_to_add} diagrams to ensure representation")
     
     # Combine for final reranking set
     final_reranking_set = top_k_for_reranking + additional_items
-    
-    print(f"🔹 Final reranking set: {len(final_reranking_set)} items (top {top_k} by distance + {len(additional_items)} additional)")
-    
+        
     # Rerank using selected model
     reranked_results = rerank_with_model(query, final_reranking_set, split_sentences, reranker_device, reranker_type, reranker_model)
     

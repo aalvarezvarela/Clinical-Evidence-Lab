@@ -184,7 +184,7 @@ class PDFReranker:
         *,
         drop_prev_pct: float = 20.0,
         drop_top_pct: float = 30.0,
-        debug: bool = True,
+        debug: bool = False,
     ) -> List[Tuple[str, str, float]]:
         """
         Select candidates based on relative score drops.
@@ -251,7 +251,7 @@ class PDFReranker:
 
         return selected
 
-    def chunk_search(self, query: str, query_embedding: List[float], candidates: List[Tuple[str, str, float]]) -> Dict[str, Dict[str, Any]]:
+    def chunk_search(self, query: str, query_embedding: List[float], candidates: List[Tuple[str, str, float]], print_output: bool = False) -> Dict[str, Dict[str, Any]]:
         """Step 2: Search chunks, tables, and diagrams globally to find best pieces and discover new PDFs.
         
         Strategy:
@@ -264,7 +264,8 @@ class PDFReranker:
         Returns:
             Dict mapping pdf_id to chunk metrics
         """
-        print(f"\n🔹 Step 2: Global multi-collection search (top {self.top_k_discovery_threshold} pieces for discovery, {self.top_k_global_search} for expanded list stats)")
+        if print_output:
+            print(f"\n🔹 Step 2: Global multi-collection search (top {self.top_k_discovery_threshold} pieces for discovery, {self.top_k_global_search} for expanded list stats)")
         
         # Step 1: Get top pieces globally across all collections
         all_global_hits = []
@@ -279,7 +280,8 @@ class PDFReranker:
             )
             chunk_hits = flatten_result('chunks', chunk_results)
             all_global_hits.extend(chunk_hits)
-            print(f"  📝 Found {len(chunk_hits)} chunk hits globally")
+            if print_output:
+                print(f"  📝 Found {len(chunk_hits)} chunk hits globally")
         
         # Search tables globally
         if self.collections['tables']:
@@ -291,7 +293,8 @@ class PDFReranker:
             )
             table_hits = flatten_result('tables', table_results)
             all_global_hits.extend(table_hits)
-            print(f"  📊 Found {len(table_hits)} table hits globally")
+            if print_output:
+                print(f"  📊 Found {len(table_hits)} table hits globally")
         
         # Search diagrams globally
         if self.collections['diagrams']:
@@ -303,7 +306,8 @@ class PDFReranker:
             )
             diagram_hits = flatten_result('diagrams', diagram_results)
             all_global_hits.extend(diagram_hits)
-            print(f"  🎨 Found {len(diagram_hits)} diagram hits globally")
+            if print_output:
+                print(f"  🎨 Found {len(diagram_hits)} diagram hits globally")
         
         # Step 2: Get top pieces globally
         all_global_hits_sorted = sorted(all_global_hits, key=lambda x: x['distance'])
@@ -321,9 +325,10 @@ class PDFReranker:
         new_pdfs = discovered_pdfs - original_candidate_pdfs
         
         if new_pdfs:
-            print(f"  🔍 Discovered {len(new_pdfs)} new PDFs from global search:")
-            for pdf_id in sorted(new_pdfs):
-                print(f"    📄 {pdf_id}")
+            if print_output:
+                print(f"  🔍 Discovered {len(new_pdfs)} new PDFs from global search:")
+                for pdf_id in sorted(new_pdfs):
+                    print(f"    📄 {pdf_id}")
             
             # Add new PDFs to candidates (we'll need to get their expanded scores)
             updated_candidates = list(candidates)  # Copy original candidates
@@ -338,20 +343,24 @@ class PDFReranker:
                         break
                 
                 # Get expanded score for this PDF
-                expanded_score = self._get_expanded_score_for_pdf(query_embedding, pdf_id)
+                expanded_score = self._get_expanded_score_for_pdf(query_embedding, pdf_id, print_output)
                 updated_candidates.append((pdf_id, title, expanded_score))
-                print(f"    📄 {pdf_id}: expanded_score={expanded_score:.4f}")
+                if print_output:
+                    print(f"    📄 {pdf_id}: expanded_score={expanded_score:.4f}")
         else:
-            print(f"  ✅ No new PDFs discovered (all top pieces from known candidates)")
+            if print_output:
+                print(f"  ✅ No new PDFs discovered (all top pieces from known candidates)")
             updated_candidates = candidates
         
         # Step 5: Now compute metrics for all PDFs (original + discovered)
-        print(f"\n  📊 Computing metrics for {len(updated_candidates)} total PDFs:")
+        if print_output:
+            print(f"\n  📊 Computing metrics for {len(updated_candidates)} total PDFs:")
         
         chunk_metrics = {}
         
         for pdf_id, title, expanded_score in updated_candidates:
-            print(f"  📄 Processing {pdf_id}...")
+            if print_output:
+                print(f"  📄 Processing {pdf_id}...")
             # Count how many of the expanded list hits belong to this PDF (for stats)
             expanded_list_hits_for_pdf = [hit for hit in expanded_list_hits if self._get_pdf_id(hit['metadata']) == pdf_id]
             num_hits_in_expanded_list = len(expanded_list_hits_for_pdf)
@@ -394,16 +403,17 @@ class PDFReranker:
             }
                         
             # Show breakdown by collection type
-            chunk_count = sum(1 for hit in pdf_hits if hit['section'] == 'chunks')
-            table_count = sum(1 for hit in pdf_hits if hit['section'] == 'tables')
-            diagram_count = sum(1 for hit in pdf_hits if hit['section'] == 'diagrams')
-            
-            print(f"    Total: {num_hits} (📝{chunk_count} chunks, 📊{table_count} tables, 🎨{diagram_count} diagrams)")
-            print(f"    Scores - Avg: {avg_chunk_score:.4f}, Max: {max_chunk_score:.4f}, Visual: {table_diagram_hits}")
+            if print_output:
+                chunk_count = sum(1 for hit in pdf_hits if hit['section'] == 'chunks')
+                table_count = sum(1 for hit in pdf_hits if hit['section'] == 'tables')
+                diagram_count = sum(1 for hit in pdf_hits if hit['section'] == 'diagrams')
+                
+                print(f"    Total: {num_hits} (📝{chunk_count} chunks, 📊{table_count} tables, 🎨{diagram_count} diagrams)")
+                print(f"    Scores - Avg: {avg_chunk_score:.4f}, Max: {max_chunk_score:.4f}, Visual: {table_diagram_hits}")
         
         return chunk_metrics
     
-    def _get_expanded_score_for_pdf(self, query_embedding: List[float], pdf_id: str) -> float:
+    def _get_expanded_score_for_pdf(self, query_embedding: List[float], pdf_id: str, print_output: bool = True) -> float:
         """Get the expanded score for a specific PDF."""
         try:
             # Search expanded collection for this specific PDF
@@ -418,11 +428,13 @@ class PDFReranker:
             if hits:
                 return self._distance_to_similarity(hits[0]['distance'])
             else:
-                print(f"    ⚠️ No expanded embedding found for {pdf_id}, using default score 0.0")
+                if print_output:
+                    print(f"    ⚠️ No expanded embedding found for {pdf_id}, using default score 0.0")
                 return 0.0
                 
         except Exception as e:
-            print(f"    ⚠️ Error getting expanded score for {pdf_id}: {e}")
+            if print_output:
+                print(f"    ⚠️ Error getting expanded score for {pdf_id}: {e}")
             return 0.0
     
     def _search_pdf_specifically(self, query_embedding: List[float], pdf_id: str) -> List[Dict[str, Any]]:
@@ -494,33 +506,37 @@ class PDFReranker:
         stats.sort(key=lambda s: (s.combined_score, s.num_hits_in_expanded_list, s.avg_chunk_score), reverse=True)
         return stats
     
-    def document_rerank(self, query: str, query_embedding: List[float]) -> List[PDFStats]:
+    def document_rerank(self, query: str, query_embedding: List[float], print_output: bool = True) -> List[PDFStats]:
         """Main document-level reranking pipeline.
         
         Args:
             query: User query string
             query_embedding: Pre-computed query embedding
+            print_output: Whether to print debug information
             
         Returns:
             List of PDFStats sorted by relevance
         """
-        print(f"🚀 PDF Document-Level Reranking")
-        print(f"📊 Query: {query}")
-        print(f"🔧 Config: K_expanded={self.k_expanded}, top_k_discovery_threshold={self.top_k_discovery_threshold}, Global_search={self.top_k_global_search}, Discovery={self.top_k_discovery_threshold}")
+        print(f"🚀 Starting PDF Document-Level Reranking")
+        if print_output:
+            print(f"📊 Query: {query}")
+            print(f"🔧 Config: K_expanded={self.k_expanded}, top_k_discovery_threshold={self.top_k_discovery_threshold}, Global_search={self.top_k_global_search}, Discovery={self.top_k_discovery_threshold}")
         
         # Step 1: Expanded Full text search
         candidates = self.full_text_search(query_embedding)
         
         if not candidates:
-            print("❌ No candidates found in expanded search")
+            if print_output:
+                print("❌ No candidates found in expanded search")
             return []
         
         # Step 2: Chunk search
-        chunk_metrics = self.chunk_search(query, query_embedding, candidates)
+        chunk_metrics = self.chunk_search(query, query_embedding, candidates, print_output)
         
         # Steps 3-4: Normalize and score
         final_results = self.build_stats(chunk_metrics)
-                
+        
+        print(f"✅ Finished PDF Document-Level Reranking")
         return final_results
     
 
@@ -564,7 +580,7 @@ def clinical_guidelines_context_retrieval(
     split_sentences: bool = False,
     reranker_device: str = 'cuda',
     reranker_model: str = 'ncbi/MedCPT-Cross-Encoder',
-    print_output: bool = True,
+    print_output: bool = False,
     top_k_tables: Optional[int] = None,
     top_k_chunks: Optional[int] = None,
     top_k_diagrams: Optional[int] = None,
@@ -614,18 +630,20 @@ def clinical_guidelines_context_retrieval(
         )
         
         if not pdf_stats:
-            print("❌ No relevant guidelines found in stage 1")
+            if print_output:
+                print("❌ No relevant guidelines found in stage 1")
             return [], {}
         
         # Extract top N PDF IDs for filtering
         top_pdf_ids = [stat.pdf_id for stat in pdf_stats[:top_n_pdfs]]
         
-        print(f"\n🎯 Stage 1 Results - Top {len(top_pdf_ids)} clinical guidelines selected:")
-        for i, stat in enumerate(pdf_stats[:top_n_pdfs], 1):
-            print(f"   {i}. {stat.pdf_id} (combined_score: {stat.combined_score:.4f}, expanded: {stat.expanded_score:.4f})")
+        if print_output:
+            print(f"\n🎯 Stage 1 Results - Top {len(top_pdf_ids)} clinical guidelines selected:")
+            for i, stat in enumerate(pdf_stats[:top_n_pdfs], 1):
+                print(f"   {i}. {stat.pdf_id} (combined_score: {stat.combined_score:.4f}, expanded: {stat.expanded_score:.4f})")
         
         # Stage 2: Detailed search within selected PDFs
-        print(f"\n🔍 Stage 2: Detailed search within selected guidelines...")
+        print(f"\n🔍 Starting Stage 2: Detailed search within selected guidelines...")
         detailed_results = rerank_guidelines(
             query=query,
             query_embedding=query_embedding,
@@ -642,9 +660,10 @@ def clinical_guidelines_context_retrieval(
             min_representation=min_representation
         )
         
-        print(f"\n✅ Clinical guidelines context retrieval completed:")
-        print(f"   📄 Found {len(pdf_stats)} total guidelines, selected top {len(top_pdf_ids)}")
-        print(f"   📝 Retrieved {len(detailed_results)} detailed passages from selected guidelines")
+        print(f"\n✅ Finished clinical guidelines context retrieval")
+        if print_output:
+            print(f"   📄 Found {len(pdf_stats)} total guidelines, selected top {len(top_pdf_ids)}")
+            print(f"   📝 Retrieved {len(detailed_results)} detailed passages from selected guidelines")
         
         return pdf_stats, detailed_results
         
@@ -691,7 +710,7 @@ def document_level_pdf_rerank(
     
     # Run reranking
     try:
-        results = reranker.document_rerank(query, query_embedding)
+        results = reranker.document_rerank(query, query_embedding, print_output)
         
         # Display results if requested
         if print_output:
@@ -738,7 +757,8 @@ if __name__ == "__main__":
         print_output=print_output
     )
     
-    print(f"\n✅ PDF reranking completed with {len(pdf_results)} results")
+    if print_output:
+        print(f"\n✅ PDF reranking completed with {len(pdf_results)} results")
     
     # Example 2: Clinical guidelines context retrieval (PDF + detailed passages)
     print("\n" + "=" * 100)
@@ -758,7 +778,8 @@ if __name__ == "__main__":
         print_output=print_output
     )
     
-    print(f"\n✅ Clinical guidelines context retrieval completed:")
-    print(f"   📄 PDF stats: {len(pdf_stats)} PDFs")
-    print(f"   📝 Detailed results: {len(detailed_results)} passages")
+    if print_output:
+        print(f"\n✅ Clinical guidelines context retrieval completed:")
+        print(f"   📄 PDF stats: {len(pdf_stats)} PDFs")
+        print(f"   📝 Detailed results: {len(detailed_results)} passages")
     
