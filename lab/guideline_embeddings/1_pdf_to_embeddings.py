@@ -564,7 +564,7 @@ if __name__ == "__main__":
     # Ensure output directory exists
     Path(output_path).mkdir(parents=True, exist_ok=True)
     
-    # Collect first PDF from each subfolder in All Guidelines
+    # Collect all PDFs from each subfolder in All Guidelines
     pdf_files = []
     if os.path.exists(all_guidelines_path):
         # Get all subdirectories in All Guidelines
@@ -579,16 +579,15 @@ if __name__ == "__main__":
             folder_pdfs = glob.glob(os.path.join(subfolder_path, "*.pdf"))
             
             if folder_pdfs:
-                # Take only the first PDF from this folder
-                first_pdf = folder_pdfs[0]
-                pdf_files.append(first_pdf)
-                print(f"📁 {subfolder}: Selected {os.path.basename(first_pdf)} (skipping {len(folder_pdfs)-1} other PDFs)")
+                # Take all PDFs from this folder
+                pdf_files.extend(folder_pdfs)
+                print(f"📁 {subfolder}: Found {len(folder_pdfs)} PDF(s)")
             else:
                 print(f"📁 {subfolder}: No PDFs found")
     else:
         print(f"⚠️ All Guidelines directory not found: {all_guidelines_path}")
     
-    print(f"\nFound {len(pdf_files)} PDF files to process (1 per subfolder)")
+    print(f"\nFound {len(pdf_files)} PDF files to process (all PDFs from all subfolders)")
     
     # Process each PDF file
     processed_count = 0
