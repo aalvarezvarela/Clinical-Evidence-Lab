@@ -140,10 +140,13 @@ def pdf_to_markdown_per_page(pdf_path, normalize=False):
             md_text = normalize_pdf_text(md_text)
         text_per_page[npage] = md_text
         docs[npage] = page_doc
+        # del result
+        # gc.collect()
+        # torch.cuda.empty_cache()
+    try:
         del result
-        gc.collect()
-        torch.cuda.empty_cache()
-
+    except:
+        pass
     del converter
     gc.collect()
     torch.cuda.empty_cache()
