@@ -10,6 +10,7 @@ import os
 import pickle
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from multiprocessing import Process, Queue
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -30,6 +31,9 @@ from lab.guideline_embeddings.utils.utils_preprocessing import (
     extract_abbreviations,
     process_tables,
 )
+
+# Disable tokenizers parallelism to avoid fork warnings when using multiprocessing
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 dotenv.load_dotenv()
 REPO_PATH = os.getenv('REPO_PATH')
@@ -65,18 +69,63 @@ class BasicTokenizerChunker:
             out.append(SimpleChunk(text=piece, meta=getattr(dl_doc, "meta", {})))
         return out
 
-def robust_chunk_page(doc, chunker, fallback_chunker=None):
-    """Attempts to chunk a document using the provided chunker.
+def _chunk_with_timeout_worker(doc, chunker, result_queue):
+    """Worker function to execute chunking in a separate process."""
+    try:
+        chunks = chunker.chunk(dl_doc=doc)
+        result_queue.put(('success', list(chunks)))
+    except Exception as e:
+        result_queue.put(('error', e))
+
+class TimeoutException(Exception):
+    """Exception raised when a process times out."""
+    pass
+
+def robust_chunk_page(doc, chunker, fallback_chunker=None, timeout=10, timeout_count_ref=None):
+    """Attempts to chunk a document using the provided chunker with timeout protection.
+
+    Args:
+        doc: Document to chunk
+        chunker: Primary chunker to use
+        fallback_chunker: Optional fallback chunker for error cases
+        timeout: Maximum seconds to wait for chunking (default: 5)
+        timeout_count_ref: Dict with 'count' key to track timeout occurrences
 
     Returns:
-        Iterator[BaseChunk]: iterator over extracted chunks
+        List[BaseChunk]: list of extracted chunks
     """
     try:
-        # Fast path
-        return chunker.chunk(dl_doc=doc)
-    except RecursionError:
+        # Try chunking with timeout protection
+        result_queue = Queue()
+        p = Process(target=_chunk_with_timeout_worker, args=(doc, chunker, result_queue))
+        p.start()
+        p.join(timeout=timeout)
+        
+        if p.is_alive():
+            print(f"⚠️ Chunking is taking longer than {timeout} seconds... terminating")
+            p.terminate()
+            p.join()  # Ensure cleanup
+            
+            # Increment timeout counter
+            if timeout_count_ref is not None:
+                timeout_count_ref['count'] += 1
+            
+            raise TimeoutException(f"Chunking timeout after {timeout} seconds")
+        
+        # Check if we got a result
+        if not result_queue.empty():
+            status, result = result_queue.get()
+            if status == 'success':
+                return result
+            elif status == 'error':
+                raise result
+        else:
+            raise TimeoutException("No result returned from chunking process")
+            
+    except (RecursionError, TimeoutException) as e:
         # Fallback: basic tokenizer-based chunking
-        print(f"⚠️ RecursionError in chunking, falling back to BasicTokenizerChunker")
+        error_type = "RecursionError" if isinstance(e, RecursionError) else "TimeoutException"
+        print(f"⚠️ {error_type} in chunking, falling back to BasicTokenizerChunker")
         if fallback_chunker is None:
             # Use a simple text splitting approach if no chunker available
             text = doc.export_text() if hasattr(doc, "export_text") else getattr(doc, "text", "")
@@ -92,7 +141,8 @@ def robust_chunk_page(doc, chunker, fallback_chunker=None):
                 chunks.append(SimpleChunk(text=chunk_text, meta=getattr(doc, "meta", {})))
             return chunks
         else:
-            return fallback_chunker.chunk(doc)
+            result = fallback_chunker.chunk(doc)
+            return list(result) if result is not None else []
 
 def create_page_filtered_document(doc: DoclingDocument, page_number: int) -> DoclingDocument:
     """
@@ -235,6 +285,8 @@ def process_docling_to_embeddings(
     chunks_to_embed = []
     original_texts = []
     chunk_page_numbers = []
+    timeout_count_ref = {'count': 0}  # Track number of pages that hit timeout
+    current_timeout = 10  # Initial timeout value
     
     print(f"Processing {len(text_per_page)} pages for chunking...")
     
@@ -242,8 +294,22 @@ def process_docling_to_embeddings(
         print(f"  Chunking page {page_num + 1}...")
         page_doc = docs[page_num]
 
-        page_chunks_iter = robust_chunk_page(doc=page_doc, chunker=chunker, fallback_chunker=fallback_chunker)
-        page_chunks = list(page_chunks_iter)
+        page_chunks = robust_chunk_page(
+            doc=page_doc, 
+            chunker=chunker, 
+            fallback_chunker=fallback_chunker,
+            timeout=current_timeout,
+            timeout_count_ref=timeout_count_ref
+        )
+        
+        # Ensure we have a valid result
+        if page_chunks is None:
+            page_chunks = []
+        
+        # After 3 timeouts, reduce timeout to 1 second
+        if timeout_count_ref['count'] >= 3 and current_timeout != 0.25:
+            current_timeout = 0.25
+            print(f"⚠️ 3 pages have hit timeout limit. Reducing timeout to 1 second for remaining pages.")
         
         for chunk in page_chunks:
             try:
