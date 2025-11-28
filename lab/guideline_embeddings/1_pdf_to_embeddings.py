@@ -81,7 +81,7 @@ class TimeoutException(Exception):
     """Exception raised when a process times out."""
     pass
 
-def robust_chunk_page(doc, chunker, fallback_chunker=None, timeout=10, timeout_count_ref=None):
+def robust_chunk_page(doc, chunker, fallback_chunker=None, timeout=30, timeout_count_ref=None):
     """Attempts to chunk a document using the provided chunker with timeout protection.
 
     Args:
@@ -118,13 +118,24 @@ def robust_chunk_page(doc, chunker, fallback_chunker=None, timeout=10, timeout_c
             if status == 'success':
                 return result
             elif status == 'error':
-                raise result
+                # Check if it's a known encoding error that should trigger fallback
+                if isinstance(result, (TypeError, ValueError)) and ('TextEncodeInput' in str(result) or 'InputSequence' in str(result)):
+                    print(f"⚠️ Encoding error in chunking: {result}")
+                    raise TimeoutException(f"Encoding error, using fallback: {result}")
+                else:
+                    raise result
         else:
             raise TimeoutException("No result returned from chunking process")
             
-    except (RecursionError, TimeoutException) as e:
+    except (RecursionError, TimeoutException, TypeError, ValueError) as e:
         # Fallback: basic tokenizer-based chunking
-        error_type = "RecursionError" if isinstance(e, RecursionError) else "TimeoutException"
+        if isinstance(e, RecursionError):
+            error_type = "RecursionError"
+        elif isinstance(e, TimeoutException):
+            error_type = "TimeoutException"
+        else:
+            error_type = f"{type(e).__name__}"
+        
         print(f"⚠️ {error_type} in chunking, falling back to BasicTokenizerChunker")
         if fallback_chunker is None:
             # Use a simple text splitting approach if no chunker available
@@ -286,7 +297,7 @@ def process_docling_to_embeddings(
     original_texts = []
     chunk_page_numbers = []
     timeout_count_ref = {'count': 0}  # Track number of pages that hit timeout
-    current_timeout = 10  # Initial timeout value
+    current_timeout = 45  # Initial timeout value
     
     print(f"Processing {len(text_per_page)} pages for chunking...")
     
@@ -306,10 +317,11 @@ def process_docling_to_embeddings(
         if page_chunks is None:
             page_chunks = []
         
-        # After 3 timeouts, reduce timeout to 1 second
-        if timeout_count_ref['count'] >= 3 and current_timeout != 0.25:
-            current_timeout = 0.25
-            print(f"⚠️ 3 pages have hit timeout limit. Reducing timeout to 1 second for remaining pages.")
+        new_timeout = 1
+        # After 3 timeouts, reduce timeout to 0.5 seconds
+        if timeout_count_ref['count'] >= 3 and current_timeout != new_timeout:
+            current_timeout = new_timeout
+            print(f"⚠️ 3 pages have hit timeout limit. Reducing timeout to {new_timeout} seconds for remaining pages.")
         
         for chunk in page_chunks:
             try:
@@ -658,6 +670,7 @@ if __name__ == "__main__":
     # Process each PDF file
     processed_count = 0
     skipped_count = 0
+    failed_count = 0
     
     for pdf_path in pdf_files:
         pdf_name = Path(pdf_path).stem
@@ -671,10 +684,21 @@ if __name__ == "__main__":
         
       
         print(f"\n📄 Processing {pdf_name} ({processed_count + 1}/{len(pdf_files) - skipped_count})...")
-        result = main(pdf_path, output_path)
-        processed_count += 1
-        print(f"✅ Successfully processed {pdf_name}")
+        try:
+            result = main(pdf_path, output_path)
+            processed_count += 1
+            print(f"✅ Successfully processed {pdf_name}")
+        except Exception as e:
+            # Check if it's a corrupted PDF error
+            error_msg = str(e)
+            if "FileDataError" in str(type(e).__name__) or "Failed to open file" in error_msg or "corrupted" in error_msg.lower():
+                print(f"⚠️ Skipping {pdf_name} - PDF file appears to be corrupted or unreadable")
+                print(f"   Error: {error_msg}")
+                failed_count += 1
+            else:
+                # Re-raise other types of errors
+                raise
 
     
     print(f"\n🎉 Processing complete!")
-    print(f"📊 Summary: {processed_count} processed, {skipped_count} skipped, {len(pdf_files)} total")
+    print(f"📊 Summary: {processed_count} processed, {skipped_count} skipped, {failed_count} failed (corrupted), {len(pdf_files)} total")
