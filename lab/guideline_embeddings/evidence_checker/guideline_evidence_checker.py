@@ -22,7 +22,7 @@ from query_chroma.query_rerankers import (
     embed_query,
     get_client,
     load_embedder,
-    rerank_guidelines,
+    rerank_guidelines_chunks,
 )
 from utils.prompts import (
     GUIDELINE_EVIDENCE_CHECKER_PROMPT,
@@ -160,7 +160,7 @@ def evaluate_claim_with_guidelines(
     if print_evaluation:
         print("🔹 Retrieving evidence from clinical guidelines...")
     
-    # Set default query parameters for rerank_guidelines
+    # Set default query parameters for rerank_guidelines_chunks
     default_params = {
         "query": user_input,
         "query_embedding": query_embedding,
@@ -177,7 +177,7 @@ def evaluate_claim_with_guidelines(
         default_params.update(query_params)
     
     # Call query_rerankers to get evidence
-    ranked_passages = rerank_guidelines(**default_params)
+    ranked_passages = rerank_guidelines_chunks(**default_params)
     
     if not ranked_passages:
         return {

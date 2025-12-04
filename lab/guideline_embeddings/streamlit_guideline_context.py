@@ -320,7 +320,7 @@ def format_evaluation_result(result: Dict[str, Any]) -> None:
     # Detailed reasoning
     st.subheader("💭 Reasoning")
     reason = result.get('reason', 'No reasoning provided')
-    st.write(reason)
+    st.markdown(f'<div style="font-size: 2.8em; line-height: 1.7; font-weight: 400;">{reason}</div>', unsafe_allow_html=True)
     
     # Supporting passages
     passage_ids = result.get('passage_ids_to_highlight', [])
@@ -540,7 +540,7 @@ The workup to establish histology and stage before planning ampullary adenocarci
 # """
 
 # Main layout: two columns
-col_pdf, col_input = st.columns([3, 2])
+col_pdf, col_input = st.columns([2, 3])
 
 # Right column: Input and results (process FIRST so PDF viewer sees updated state)
 with col_input:

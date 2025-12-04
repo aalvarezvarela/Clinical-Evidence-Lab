@@ -23,7 +23,7 @@ from lab.guideline_embeddings.query_chroma.query_chroma import (
     load_embedder,
     search_one_section,
 )
-from lab.guideline_embeddings.query_chroma.query_rerankers import rerank_guidelines
+from lab.guideline_embeddings.query_chroma.query_rerankers import rerank_guidelines_chunks
 
 
 @dataclass
@@ -644,7 +644,7 @@ def clinical_guidelines_context_retrieval(
         
         # Stage 2: Detailed search within selected PDFs
         print(f"\n🔍 Starting Stage 2: Detailed search within selected guidelines...")
-        detailed_results = rerank_guidelines(
+        detailed_results = rerank_guidelines_chunks(
             query=query,
             query_embedding=query_embedding,
             client=client,

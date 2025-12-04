@@ -418,13 +418,15 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         print("-" * 80)
 
 
-def to_pos_text_category(
+def format_ranked_results_with_metadata(
     data: Union[str, List[dict]],
     key_mode: str = "rank"  # "rank" -> 0..N-1 keys; "pdf_position" -> use metadata.position
 ) -> Dict[int, Dict[str, str]]:
     """
-    Convert the retrieval output into:
-      { pos: {"text": <document text>, "category": "table"|"chunk", "page_number": page_num} }
+    Convert retrieval/reranking output into a structured format with metadata.
+    
+    Returns a dictionary mapping position indices to result metadata including:
+    text, category, scores, page numbers, PDF names, and content-specific metadata.
 
     Args:
         data: Either the Python list of hits (list[dict]) you already have,
@@ -436,7 +438,16 @@ def to_pos_text_category(
                               If duplicates occur, later items overwrite earlier ones.
 
     Returns:
-        dict[int, dict]
+        dict[int, dict] with keys:
+            - text: Document text
+            - category: "table", "diagram", or "main text chunk"
+            - reranker_score: Reranker score (if available)
+            - similarity: Similarity score (1 - distance) (if available)
+            - page_number: Page number in PDF
+            - pdf_name: Name of source PDF
+            - original_text: Original text for chunks
+            - original_table_text: Original table text for tables
+            - diagram_bbox/area/coordinates: Diagram-specific metadata
     """
     # Allow passing the printed list as a string (that block at the end of your log)
     if isinstance(data, str):
@@ -460,13 +471,15 @@ def to_pos_text_category(
 
         pos_key = int(metadata.get("position")) if key_mode == "pdf_position" else idx
 
-        # Add original table text if table and page number
+        # Build entry with all metadata
         entry = {
             "text": text, 
             "category": category, 
             "original_text": None,
-            "page_number": page_number if page_number is not None else None,  # Convert to 1-based for display
-            "pdf_name": pdf_name
+            "page_number": page_number if page_number is not None else None,
+            "pdf_name": pdf_name,
+            "reranker_score": item.get("reranker_score", None),
+            "similarity": 1.0 - item["distance"] if "distance" in item else None
         }
         
         if category == "main text chunk":
@@ -486,7 +499,7 @@ def to_pos_text_category(
 
     return out
 
-def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top_k: int, 
+def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: Any, top_k: int, 
          pdf_name_filter: Optional[Union[str, List[str]]] = None,
          split_sentences: bool = False, reranker_device: str = 'cuda',
          reranker_model: str = 'ncbi/MedCPT-Cross-Encoder', print_results: bool = False,
@@ -577,7 +590,7 @@ def rerank_guidelines(query: str, query_embedding: List[float], client: Any, top
     if print_results:
         pretty_print(final_results, query, show_reranker_score=True)
     
-    formatted_output = to_pos_text_category(final_results, key_mode="rank")
+    formatted_output = format_ranked_results_with_metadata(final_results, key_mode="rank")
     
     return formatted_output
 
@@ -624,7 +637,7 @@ if __name__ == "__main__":
     embedder = load_embedder(MODEL_ID)
     query_embedding = embed_query(embedder, query)
     
-    results = rerank_guidelines(
+    results = rerank_guidelines_chunks(
         query=query,
         query_embedding=query_embedding,
         client=client,
