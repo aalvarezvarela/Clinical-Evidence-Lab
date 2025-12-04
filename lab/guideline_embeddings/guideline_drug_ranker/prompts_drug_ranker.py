@@ -37,19 +37,21 @@ Ordering requirements:
 
 Return format (MUST BE STRICT JSON):
 
-{
-  "drug_1": {
+{{
+  "1": {{
       "drug_name": "...",
       "is_supported": "yes" | "no" | "partially",
+      "passage_ids_used": ["..."],  # List of passage IDs that informed this assessment
       "reason": "Short explanation based only on evidence."
-  },
-  "drug_2": {
+  }},
+  "2": {{
       "drug_name": "...",
       "is_supported": "...",
+      "passage_ids_used": ["..."],
       "reason": "..."
-  },
+  }},
   ...
-}
+}}
 
 Definition of support:
 - "yes": Evidence clearly recommends or allows this drug for this disease and patient context.
@@ -87,7 +89,7 @@ RERANKER_PROMPT = Prompt(
     system_message=SYSTEM_MESSAGE.strip(),
     user_message=USER_MESSAGE_TEMPLATE.strip(),
 )
-
+# ------------ Define output JSON schema --------------------------------------
 OUTPUT_JSON_SCHEMA_DRUG_SUPPORT = {
     "name": "DrugSupportAssessment",
     "strict": True,
@@ -96,38 +98,51 @@ OUTPUT_JSON_SCHEMA_DRUG_SUPPORT = {
         "description": (
             "Assessment of guideline support for each candidate drug under the given "
             "disease, substitution reason(s), and patient context. "
-            "Each property key must be of the form 'drug_1', 'drug_2', ..., ordered "
-            "from the best-supported to the least-supported option."
+            "Each top-level property key must be a stringified integer "
+            "('1', '2', '3', ...) ordered from the best-supported to the "
+            "least-supported option."
         ),
-        "patternProperties": {
-            r"^drug_\d+$": {
-                "type": "object",
-                "properties": {
-                    "drug_name": {
+        # Required by OpenAI for object schemas, even if empty
+        "properties": {},
+
+        # Any key (e.g. '1', '2', '3', ...) maps to a drug assessment object
+        "additionalProperties": {
+            "type": "object",
+            "properties": {
+                "drug_name": {
+                    "type": "string",
+                    "description": "Name of the candidate drug."
+                },
+                "is_supported": {
+                    "type": "string",
+                    "description": (
+                        "Whether this drug should be given under the provided "
+                        "conditions based solely on the guideline evidence."
+                    ),
+                    "enum": ["yes", "no", "partially"]
+                },
+                "passage_ids_used": {
+                    "type": "array",
+                    "description": (
+                        "List of IDs of the guideline passages that informed this "
+                        "assessment."
+                    ),
+                    "items": {
                         "type": "string",
-                        "description": "Name of the candidate drug."
-                    },
-                    "is_supported": {
-                        "type": "string",
-                        "description": (
-                            "Whether this drug should be given under the provided "
-                            "conditions based solely on the guideline evidence."
-                        ),
-                        "enum": ["yes", "no", "partially"]
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": (
-                            "Short explanation of the assessment, citing only the "
-                            "provided guideline evidence and how it relates to the "
-                            "disease, substitution reason(s), and patient context."
-                        )
+                        "description": "Identifier of a guideline passage."
                     }
                 },
-                "required": ["drug_name", "is_supported", "reason"],
-                "additionalProperties": False
-            }
-        },
-        "additionalProperties": False
+                "reason": {
+                    "type": "string",
+                    "description": (
+                        "Short explanation of the assessment, citing only the "
+                        "provided guideline evidence and how it relates to the "
+                        "disease, substitution reason(s), and patient context."
+                    )
+                }
+            },
+            "required": ["drug_name", "is_supported", "passage_ids_used", "reason"],
+            "additionalProperties": False
+        }
     }
 }

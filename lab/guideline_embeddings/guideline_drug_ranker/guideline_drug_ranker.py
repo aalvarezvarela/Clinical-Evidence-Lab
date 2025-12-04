@@ -217,6 +217,56 @@ def create_drug_substitution_queries(
     return queries_dict
 
 
+
+def validate_drug_ranking_response(response_text: str) -> Dict[str, Any]:
+    """
+    Validate and parse the JSON response from the model for drug ranking.
+    
+    Args:
+        response_text: Raw response text from the model
+        
+    Returns:
+        Parsed JSON dictionary
+        
+    Raises:
+        ValueError: If response is not valid JSON or missing required fields
+    """
+    try:
+        # Try to parse as JSON
+        response_data = json.loads(response_text.strip())
+        
+        # Validate that we have at least one drug entry
+        if not response_data:
+            raise ValueError("Response contains no drug entries")
+        
+        # Validate each drug entry has the required structure
+        for key, value in response_data.items():
+            # Keys should be stringified integers like "1", "2", "3"
+            try:
+                int(key)  # Verify key is a valid integer string
+            except ValueError:
+                raise ValueError(f"Invalid key format: {key}. Must be a stringified integer like '1', '2', etc.")
+            
+            required_fields = ["drug_name", "is_supported", "passage_ids_used", "reason"]
+            for field in required_fields:
+                if field not in value:
+                    raise ValueError(f"Missing required field '{field}' in drug entry {key}")
+            
+            # Validate is_supported field
+            if value["is_supported"] not in ["yes", "no", "partially"]:
+                raise ValueError(f"Invalid is_supported value in drug entry {key}: {value['is_supported']}. Must be 'yes', 'no', or 'partially'")
+            
+            # Validate passage_ids_used field
+            if not isinstance(value["passage_ids_used"], list):
+                raise ValueError(f"Invalid passage_ids_used in drug entry {key}: must be a list")
+        
+        return response_data
+        
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON response: {e}")
+    except Exception as e:
+        raise ValueError(f"Response validation error: {e}")
+
 def rank_drugs_with_context_retrieval(
     disease: str,
     candidate_drugs: Union[str, List[str]],
@@ -235,10 +285,9 @@ def rank_drugs_with_context_retrieval(
     reranker_device: str = "cuda",
     reranker_model: str = "ncbi/MedCPT-Cross-Encoder",
     min_representation: int = 2,
-    inference_model: str = "gpt-5",
+    inference_model: str = "gpt-5.1",
     temperature: float = 1,
-    service_tier: str = "default",
-    print_evaluation: bool = False
+    service_tier: str = "default", #"default" or "flex"
 ) -> Dict[str, Any]:
     """
     Rank candidate drugs based on clinical guideline evidence using two-stage context retrieval.
@@ -395,7 +444,7 @@ def rank_drugs_with_context_retrieval(
             deduplicated_results.append(result)
     
     # Take only top detail_top_k results
-    final_results = deduplicated_results[:detail_top_k]
+    final_results = deduplicated_results[:max(detail_top_k, max_evidence_passages)]
     
     # Convert back to the expected dictionary format with integer keys
     ranked_passages = {i: result for i, result in enumerate(final_results)}
@@ -433,7 +482,7 @@ def rank_drugs_with_context_retrieval(
             messages=messages,
             temperature=temperature,
             service_tier=service_tier,
-            max_completion_tokens=5000,
+            max_completion_tokens=10_000,
             response_format={"type": "json_schema", "json_schema": OUTPUT_JSON_SCHEMA_DRUG_SUPPORT}
         )
         
@@ -446,16 +495,28 @@ def rank_drugs_with_context_retrieval(
         
         # Validate and parse the JSON response
         try:
-            ranking_result = validate_drug_ranking_response(raw_response)
-            ranking_result["raw_response"] = raw_response
-            ranking_result["ranked_passages"] = ranked_passages
-            ranking_result["pdf_stats"] = pdf_stats
+            reranked_drugs = validate_drug_ranking_response(raw_response)
             
-            if print_evaluation:
-                print(f"\n📋 Drug ranking result:")
-                print(json.dumps(ranking_result, indent=2, ensure_ascii=False))
-                print("\n" + "─" * 80 + "\n")
+            # Extract unique passage IDs from all drug assessments
+            unique_passage_ids = set()
+            for drug_entry in reranked_drugs.values():
+                if "passage_ids_used" in drug_entry and isinstance(drug_entry["passage_ids_used"], list):
+                    for passage_id in drug_entry["passage_ids_used"]:
+                        try:
+                            # Convert to int to ensure it's a valid passage ID
+                            unique_passage_ids.add(int(passage_id))
+                        except (ValueError, TypeError):
+                            # Skip invalid passage IDs
+                            pass
             
+            # Build final result
+            ranking_result = {
+                'reranked_drugs': reranked_drugs,
+                'ranked_passages': ranked_passages,
+                'pdf_stats': pdf_stats,
+                'unique_passage_ids_highlight': sorted(list(unique_passage_ids))
+            }
+        
             return ranking_result
             
         except ValueError as e:
@@ -477,63 +538,6 @@ def rank_drugs_with_context_retrieval(
             "pdf_stats": pdf_stats
         }
 
-def print_drug_ranking_summary(ranking_result: Dict[str, Any], disease: str, candidate_drugs: Union[str, List[str]]) -> None:
-    """
-    Print a formatted summary of the drug ranking result.
-    
-    Args:
-        ranking_result: The result from rank_drugs_with_guidelines or rank_drugs_with_context_retrieval
-        disease: The disease being treated
-        candidate_drugs: The candidate drugs that were evaluated
-    """
-    print("\n" + "=" * 80)
-    print("CLINICAL GUIDELINE DRUG RANKING")
-    print("=" * 80)
-    
-    # Display disease
-    print(f"\n🏥 DISEASE TO TREAT:")
-    print(f"{disease}")
-    
-    # Display candidate drugs
-    print(f"\n💊 CANDIDATE DRUGS:")
-    if isinstance(candidate_drugs, list):
-        for drug in candidate_drugs:
-            print(f"  - {drug}")
-    else:
-        print(f"{candidate_drugs}")
-    
-    # Check if there was an error
-    if "error" in ranking_result:
-        print(f"\n❌ ERROR: {ranking_result['error']}")
-        print("\n" + "=" * 80 + "\n")
-        return
-    
-    # Display ranking results
-    print(f"\n📊 RANKING RESULTS:")
-    print("─" * 80)
-    
-    # Sort by drug number (drug_1, drug_2, etc.)
-    sorted_drugs = sorted(
-        [(k, v) for k, v in ranking_result.items() if k.startswith("drug_")],
-        key=lambda x: int(x[0].split("_")[1])
-    )
-    
-    for drug_key, drug_info in sorted_drugs:
-        drug_name = drug_info.get("drug_name", "Unknown")
-        support = drug_info.get("is_supported", "unknown").upper()
-        reason = drug_info.get("reason", "No reason provided")
-        
-        # Use emoji based on support level
-        support_emoji = {
-            "YES": "✅",
-            "PARTIALLY": "⚠️",
-            "NO": "❌"
-        }.get(support, "❓")
-        
-        print(f"\n{support_emoji} {drug_name} - Support: {support}")
-        print(f"   Reason: {reason}")
-    
-    print("\n" + "=" * 80 + "\n")
 
 
 # Example usage and testing
@@ -574,24 +578,14 @@ if __name__ == "__main__":
         patient_information=test_patient_info,
         client=client,
         embedder=embedder,
-        max_evidence_passages=10,
+        max_evidence_passages=20,
         top_n_pdfs=3,
-        detail_top_k=30,
+        detail_top_k=40,
         k_expanded=5,
         top_k_global_search=50,
         top_k_discovery_threshold=20,
-        print_evaluation=True
     )
     
     # Print formatted results for new method
-    print_drug_ranking_summary(result_context, test_disease, test_drugs)
+    print(result_context)   
     
-    # Show PDF-level information
-    if 'pdf_stats' in result_context and result_context['pdf_stats']:
-        print(f"\n📄 PDF-Level Results ({len(result_context['pdf_stats'])} PDFs found):")
-        for i, pdf_stat in enumerate(result_context['pdf_stats'][:5], 1):
-            print(f"  {i}. {pdf_stat['pdf_name']} (Score: {pdf_stat['total_score']:.3f}, Chunks: {pdf_stat['total_chunks']})")
-    
-    print(f"\n🔍 RESULTS:")
-    if "error" not in result_context:
-        print(f"Retrieved: {len(result_context['ranked_passages'])} passages from {len(result_context.get('pdf_stats', []))} PDFs")
