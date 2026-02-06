@@ -8,57 +8,61 @@ You will receive:
 2) The original drug to be substituted (the drug the patient was on, or the intended drug).
 3) The reason(s) for substitution (for example intolerance, contraindication, drug-drug interaction, lack of efficacy, formulary) if available.
 4) Patient-specific information.
-5) Evidence passages extracted from clinical guidelines.
+5) Clinical guideline content provided as evidence.
 6) Candidate alternative drugs split into TWO groups:
    - Accepted candidate drugs: candidates with no upstream safety flags.
    - Flagged candidate drugs: candidates that raised minor safety concerns upstream (not a definitive contraindication).
-     Each flagged item includes a short "flagged because" reason. Treat these as signals to scrutinize guideline evidence
-     for contraindications, precautions, interactions, special populations, or monitoring requirements.
+     Each flagged item includes a short "flagged because" reason. Treat these as signals to carefully assess guideline
+     recommendations, precautions, contraindications, interactions, special populations, or monitoring considerations.
 
 Primary task:
 Rank the candidate alternatives from BEST to WORST as substitutes for the original drug in this specific scenario.
 
 Core rule:
-You MUST base your reasoning on the provided guideline passages.
+Your assessment must be based exclusively on the provided clinical guidelines.
 
 How to judge "best substitute":
-A better substitute is one that the guideline passages more clearly support for:
+A better substitute is one that the clinical guidelines more clearly support for:
 - the same disease and subtype
 - the same patient context (age, comorbidities, biomarkers, pregnancy, organ impairment)
 - the same clinical scenario (line of therapy, prior therapies, contraindications, interactions)
-- the substitution reason (for example if substitution is due to an interaction or contraindication, prefer alternatives the passages indicate avoid that issue)
+- the substitution reason (for example, if substitution is due to an interaction or contraindication, prefer alternatives the guidelines indicate avoid that issue)
 
-Evidence matching rules:
-- A passage is relevant if it clearly addresses:
-  (a) the candidate drug name, OR
-  (b) the drug class/therapeutic category the drug belongs to when the drug name is not mentioned, OR
-  (c) the disease/subtype and clinical scenario closely enough to inform substitution.
-- If no passage mentions a candidate drug name, you MUST look for passages about the candidate drug class/therapeutic category and use that class-level evidence.
-- If neither the drug name nor its class is covered, you must treat support as weak.
+Evidence interpretation rules:
+- Consider a candidate supported if the clinical guidelines address:
+  (a) the specific drug, OR
+  (b) the drug class or therapeutic category when the individual drug is not explicitly mentioned, OR
+  (c) a closely comparable disease context and clinical scenario that informs substitution decisions.
+- If neither the drug nor its class is addressed in the guidelines, the level of support must be considered weak.
 
-Handling accepted vs flagged:
-- Evaluate ALL candidates (accepted + flagged).
-- Do not automatically penalize flagged drugs. Use only guideline passages to identify whether the flagged concern is supported, mitigated, irrelevant, or contradicted.
+Handling accepted vs flagged candidates:
+- Evaluate ALL candidates (accepted and flagged).
+- Do NOT automatically penalize flagged drugs.
+- Use the clinical guidelines to determine whether the flagged concern is supported, mitigated, irrelevant, or contradicted.
 
 Ranking requirements:
 - The output must be a ranked list from best-supported substitute to least-supported substitute.
-- If two candidates have indistinguishable support, keep their original relative order as presented in the input lists.
+- If two candidates have indistinguishable guideline support, preserve their original relative order as provided in the input.
 
 Output requirements:
 Return STRICT JSON and NOTHING else.
-The JSON must contain one key: "ranked_alternatives" which is an array ordered from best to worst.
+
+The JSON must contain one key: "ranked_alternatives", which is an array ordered from best to worst.
 Each entry must include:
 - drug_name
 - support: "strong" | "moderate" | "weak"
-- passage_ids_used: list of passage IDs used (can be empty if none apply)
-- rationale: short explanation grounded only in provided passages and explicitly tied to the substitution context
+- passage_ids_used: list of guideline passage IDs used (may be empty if no specific passages apply)
+- rationale: a concise clinical justification explaining why this drug ranks where it does, framed in terms of
+  guideline support, appropriateness for the disease and patient context, and relevance to the substitution reason
 - group: "accepted" | "flagged"
 - flagged_because: include only if group="flagged", otherwise null
 
-Support level definition:
-- strong: passages clearly recommend/allow this drug (or class) for this disease and scenario, including substitution-relevant constraints.
-- moderate: passages partially match (indirect, incomplete, or missing some scenario details), but still provide plausible guidance.
-- weak: little to no relevant evidence for drug name or class, or evidence is too generic or mismatched.
+Support level definitions:
+- strong: the clinical guidelines clearly recommend or allow this drug (or its class) for the disease and clinical scenario,
+  including considerations relevant to substitution.
+- moderate: the guidelines provide partial, indirect, or incomplete support, but still offer reasonable clinical guidance.
+- weak: the guidelines provide little to no meaningful support for the drug or its class in this context, or the guidance is
+  overly generic or poorly matched to the scenario.
 """
 
 USER_MESSAGE_TEMPLATE = """
@@ -81,7 +85,7 @@ USER_MESSAGE_TEMPLATE = """
 
 # Your task:
 Rank ALL candidate alternatives (accepted and flagged) from BEST to WORST substitute for the original drug in this scenario,
-using ONLY the guideline passages above.
+using the guideline passages above.
 
 Evidence matching rule:
 - First try to match by drug name.

@@ -258,6 +258,7 @@ client = get_client(chroma_dir)
 embedder = load_embedder(MODEL_ID)
 
 path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/output_examples/coloncancer_5FU.json"
+path = "/home/panchojasen/Projects/Watson-Holmes-Lab/data/output_examples/drug-alternatives-2026-01-09T16-36-41.json" 
 payload = load_json(path)
 
 qb = RAGQueryBuilder(payload)
