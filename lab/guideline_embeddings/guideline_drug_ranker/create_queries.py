@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 from typing import Any
 from difflib import SequenceMatcher
 
@@ -26,6 +27,7 @@ class RAGQueryBuilder:
         self.payload = payload
         self.params = (payload.get("responseMetadata") or {}).get("params") or {}
         self.patient = self.params.get("patient") or {}
+        self.disease = self.target_condition()
 
     # -------------------------
     # Small formatting utilities
@@ -43,10 +45,18 @@ class RAGQueryBuilder:
     def _normalize_text(s: str) -> str:
         return " ".join(s.lower().strip().split())
 
+   
+    @staticmethod
+    def _clean_category(category: str) -> str:
+     # Remove anything inside parentheses, including the parentheses
+        category = re.sub(r"\s*\([^)]*\)", "", category)
+        # Normalize whitespace
+        return category.strip()
+    
     @classmethod
     def _similarity(cls, a: str, b: str) -> float:
         return SequenceMatcher(None, cls._normalize_text(a), cls._normalize_text(b)).ratio()
-
+    
     @classmethod
     def _dedupe_near(
         cls,
@@ -158,20 +168,20 @@ class RAGQueryBuilder:
 
         return " ".join(bits).strip()
 
-    def build_disease_query(self) -> str:
+    def build_disease_query(self, include_prev: bool = True) -> str:
         drug = self.drug_name()
         tgt = self.target_condition()
         prev = self.previous_conditions()
 
         bits: list[str] = []
         if drug and tgt:
-            bits.append(f"Substitution of {drug} for treatment of condition {tgt}.")
+            bits.append(f"Substitution of {drug} for treatment of {tgt}.")
         elif drug:
             bits.append(f"Drug substitution involving {drug}.")
         elif tgt:
             bits.append(f"Treatment substitution for {tgt}.")
 
-        if prev:
+        if include_prev and prev:
             bits.append(f"Previous conditions: {prev}.")
 
         return " ".join(bits).strip()
@@ -182,55 +192,77 @@ class RAGQueryBuilder:
         include_accepted: bool = True,
         include_flagged: bool = True,
         similarity_threshold: float = 0.95,
+        candidates_per_query: int = 5,
+        categories_per_query: int = 10,
     ) -> list[str]:
         """
-        Do not modify: you said this works with your payload as-is.
+        Create batched queries for candidate drugs to minimize total number of queries.
+        
+        For each group (accepted/flagged):
+        1. Batch candidate names (candidates_per_query at a time)
+        2. Batch therapeutic categories (categories_per_query at a time), deduplicated across all candidates
+        
+        Args:
+            include_accepted: Include accepted candidates
+            include_flagged: Include flagged candidates
+            similarity_threshold: Threshold for deduplicating similar categories
+            candidates_per_query: Number of candidate names per query batch
+            categories_per_query: Number of therapeutic categories per query batch
+            
+        Returns:
+            List of query strings with batched information
         """
         candidates_block = self.payload.get("candidates") or {}
-
-        bucket: list[dict[str, Any]] = []
-        if include_accepted:
-            bucket.extend(candidates_block.get("accepted") or [])
-        if include_flagged:
-            bucket.extend(candidates_block.get("flagged") or [])
-
         queries: list[str] = []
-        for c in bucket:
-            candidate_name = str(c.get("candidateName", "")).strip()
-            if not candidate_name:
+        
+        # Process accepted and flagged separately
+        for group_name, include_group in [("accepted", include_accepted), ("flagged", include_flagged)]:
+            if not include_group:
                 continue
-
-            discovery = c.get("discoveryJourney") or {}
-            what_is_this = discovery.get("whatIsThis") or {}
-            categories = what_is_this.get("therapeuticCategories") or []
-
-            categories_clean = [str(x).strip() for x in categories if str(x).strip()]
+                
+            candidates = candidates_block.get(group_name) or []
+            
+            # Collect candidate names
+            candidate_names: list[str] = []
+            all_categories: list[str] = []
+            
+            for c in candidates:
+                candidate_name = str(c.get("candidateName", "")).strip()
+                if candidate_name:
+                    candidate_names.append(candidate_name)
+                
+                # Collect therapeutic categories
+                discovery = c.get("discoveryJourney") or {}
+                what_is_this = discovery.get("whatIsThis") or {}
+                categories = what_is_this.get("therapeuticCategories") or []
+                categories_clean = [self._clean_category(str(x)) for x in categories if str(x).strip()]
+                all_categories.extend(categories_clean)
+            
+            # Deduplicate candidate names
+            candidate_names = list(dict.fromkeys(candidate_names))
+            
+            # Deduplicate categories across all candidates
             categories_deduped = self._dedupe_near(
-                categories_clean,
+                all_categories,
                 similarity_threshold=similarity_threshold,
             )
-
-            if categories_deduped:
-                cats_str = "; ".join(categories_deduped)
-                q = (
-                    f"Candidate drug: {candidate_name}. "
-                    f"Drug classification categories: {cats_str}."
+            
+            # Create batched queries for candidate names
+            for i in range(0, len(candidate_names), candidates_per_query):
+                batch = candidate_names[i:i + candidates_per_query]
+                batch_str = ", ".join(batch)
+                queries.append(f"Treatment with {batch_str} for {self.disease}.")
+            
+            # Create batched queries for therapeutic categories
+            for i in range(0, len(categories_deduped), categories_per_query):
+                batch = categories_deduped[i:i + categories_per_query]
+                batch_str = ", ".join(batch)
+                queries.append(
+                    f"Clinical guideline recommendations for the treatment of {self.disease} "
+                    f"involving the following drug classes: {batch_str}."
                 )
-            else:
-                q = f"Candidate drug: {candidate_name}. "
-
-            queries.append(q)
-
-        unique: list[str] = []
-        seen: set[str] = set()
-        for q in queries:
-            norm = self._normalize_text(q)
-            if norm in seen:
-                continue
-            unique.append(q)
-            seen.add(norm)
-
-        return unique
+                        
+        return queries
 
     def candidate_decision_summary_sentences(self) -> dict[str, str]:
         """
@@ -268,7 +300,7 @@ class RAGQueryBuilder:
             if reasons:
                 flagged_bits.append(f"{name} (flagged because: {self._fmt_list(reasons)})")
             else:
-                flagged_bits.append(f"{name} (flagged; no failedAt reason provided)")
+                flagged_bits.append(f"{name} (flagged; no reason provided)")
 
         # Deduplicate accepted names while preserving order
         seen_acc: set[str] = set()
@@ -297,34 +329,14 @@ class RAGQueryBuilder:
             accepted_lines = "\n".join(f"- {name}" for name in accepted_unique)
             accepted_sentence = f"Accepted candidate drugs:\n{accepted_lines}"
         else:
-            accepted_sentence = "Accepted candidate drugs: none."
+            accepted_sentence = "Accepted candidate drugs: None."
 
         # Format flagged drugs with newlines and dashes
         if flagged_unique:
             flagged_lines = "\n".join(f"- {item}" for item in flagged_unique)
             flagged_sentence = f"Flagged candidate drugs:\n{flagged_lines}"
         else:
-            flagged_sentence = "Flagged candidate drugs: none."
+            flagged_sentence = "Flagged candidate drugs: None."
 
         return {"accepted": accepted_sentence, "flagged": flagged_sentence}
 
-
-if __name__ == "__main__":
-    payload = load_json("input.json")
-    qb = RAGQueryBuilder(payload)
-
-    # Disease-only query (matches disease PDFs)
-    print(qb.build_disease_query())
-
-    # Patient-only data (full)
-    print(qb.patient_record())
-
-    # One query per accepted/flagged candidate (candidateName + deduped therapeuticCategories)
-    candidate_queries = qb.candidate_classification_queries(similarity_threshold=0.95)
-    for i, q in enumerate(candidate_queries, 1):
-        print(f"[{i}] {q}")
-
-    # Summary sentences for accepted vs flagged (+ reasons)
-    summary = qb.candidate_decision_summary_sentences()
-    print(summary["accepted"])
-    print(summary["flagged"])

@@ -1,5 +1,6 @@
 import ast
 import os
+import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Union
@@ -22,6 +23,45 @@ from src.rerankers.QwenReranker import QwenReranker
 
 SECTIONS = ("chunks", "tables", "expanded", "diagrams")
 
+
+_REF_NUM_RE = re.compile(r"(?<![A-Za-z0-9])(\d{1,4})\.(?!\d)")
+
+def is_bibliography_passage(passage: str) -> bool:
+    """
+    Returns True if the passage looks like bibliography.
+
+    Rules:
+    - If it contains a reference number like '817.' AND the phrase 'Available at:',
+      return True immediately (very common in bibliographies).
+    - Otherwise, return True if it contains at least one pair of consecutive
+      reference numbers like '148.' and '149.'.
+    """
+    if not passage:
+        return False
+
+    passage = f" {passage} "  # helps boundary detection at start/end
+
+    has_available_at = "available at:" in passage.lower()
+    has_ref_number = _REF_NUM_RE.search(passage) is not None
+    if has_available_at and has_ref_number:
+        return True
+
+    nums = [int(m.group(1)) for m in _REF_NUM_RE.finditer(passage)]
+    if len(nums) < 2:
+        return False
+
+    nums = sorted(set(nums))
+    prev = nums[0]
+    for x in nums[1:]:
+        if x == prev + 1:
+            return True
+        prev = x
+
+    return False
+
+def check_min_character_length(text: str, lenght_thr: int = 200) -> bool:
+    """Check if the text has at least min_length characters."""
+    return len(text.strip()) >= lenght_thr
 
 def get_reranker_type_from_model(model_name: str) -> str:
     """Determine reranker type from model name."""
@@ -283,46 +323,24 @@ def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "
 
 
 def rerank_with_model(query: str, results: List[Dict[str, Any]], 
-                      split_sentences: bool = False, device: str = "cpu", 
+                       device: str = "cpu", 
                       model_type: str = "qwen", model_name: Optional[str] = None) -> List[Dict[str, Any]]:
     """Rerank results using either QwenReranker or Cross-Encoder."""
     if not results:
         return results
     
-    start_time = time.time()
     documents_to_score = []
     result_mapping = []  # To map back to original results
     
-    if split_sentences:
-        for i, result in enumerate(results):
-            if result["metadata"].get("section") == "chunks":
-                sentences = split_into_sentences(result["document"])
-                for j, sentence in enumerate(sentences):
-                    documents_to_score.append(sentence)
-                    result_mapping.append({
-                        "original_index": i,
-                        "sentence_index": j,
-                        "is_sentence": True,
-                        "original_result": result
-                    })
-            else:
-                # For non-chunk sections, keep as is
-                documents_to_score.append(result["document"])
-                result_mapping.append({
-                    "original_index": i,
-                    "sentence_index": None,
-                    "is_sentence": False,
-                    "original_result": result
-                })
-    else:
-        # No sentence splitting
-        documents_to_score = [result["document"] for result in results]
-        result_mapping = [{
-            "original_index": i,
-            "sentence_index": None,
-            "is_sentence": False,
-            "original_result": result
-        } for i, result in enumerate(results)]
+    
+    # No sentence splitting
+    documents_to_score = [result["document"] for result in results]
+    result_mapping = [{
+        "original_index": i,
+        "sentence_index": None,
+        "is_sentence": False,
+        "original_result": result
+    } for i, result in enumerate(results)]
     
     print(f"🔹 Reranking {len(documents_to_score)} documents with {model_type.upper()}...")
     
@@ -501,7 +519,7 @@ def format_ranked_results_with_metadata(
 
 def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: Any, top_k: int, 
          pdf_name_filter: Optional[Union[str, List[str]]] = None,
-         split_sentences: bool = False, reranker_device: str = 'cuda',
+         reranker_device: str = 'cuda',
          reranker_model: str = 'ncbi/MedCPT-Cross-Encoder', print_results: bool = False,
          top_k_tables: Optional[int] = None, top_k_chunks: Optional[int] = None,
          top_k_diagrams: Optional[int] = None, min_representation: int = 2):
@@ -553,7 +571,16 @@ def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: A
     
     # Combine all hits
     all_hits = chunks_hits + tables_hits + diagrams_hits
-        
+    
+    # Filter bibliography-like passages
+    all_hits_before_filter = len(all_hits)
+    all_hits = [h for h in all_hits if not is_bibliography_passage(h.get("document", ""))]
+    all_hits_after_filter = len(all_hits)
+    all_hits = [h for h in all_hits if check_min_character_length(h.get("document", ""), lenght_thr = 400)]
+    all_hits_after_filter = len(all_hits)
+    if all_hits_before_filter > all_hits_after_filter:
+        print(f"🔹 Filtered out {all_hits_before_filter - all_hits_after_filter} after filters.")
+
     # Sort all hits by distance (ascending - lower distance is better)
     all_hits_sorted = sorted(all_hits, key=lambda x: x["distance"])
     
@@ -582,7 +609,7 @@ def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: A
     final_reranking_set = top_k_for_reranking + additional_items
         
     # Rerank using selected model
-    reranked_results = rerank_with_model(query, final_reranking_set, split_sentences, reranker_device, reranker_type, reranker_model)
+    reranked_results = rerank_with_model(query, final_reranking_set, reranker_device, reranker_type, reranker_model)
     
     # Take top_k from reranked results for final output
     final_results = reranked_results[:top_k]

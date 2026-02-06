@@ -174,7 +174,7 @@ class PDFReranker:
         # Print results
         print(f"  � Selected {len(selected_candidates)} candidates from {len(all_candidates)} total:")
         for i, (pdf_id, title, similarity) in enumerate(selected_candidates, 1):
-            print(f"    {i}. �📄 {pdf_id}: {similarity:.4f}")
+            print(f"    {i}. 📄 {pdf_id}: {similarity:.4f}")
         
         return selected_candidates
     
