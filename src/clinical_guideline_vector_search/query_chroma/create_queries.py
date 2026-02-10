@@ -192,8 +192,8 @@ class RAGQueryBuilder:
         include_accepted: bool = True,
         include_flagged: bool = True,
         similarity_threshold: float = 0.95,
-        candidates_per_query: int = 5,
-        categories_per_query: int = 10,
+        candidates_per_query: int = 6,
+        categories_per_query: int = 15,
     ) -> list[str]:
         """
         Create batched queries for candidate drugs to minimize total number of queries.

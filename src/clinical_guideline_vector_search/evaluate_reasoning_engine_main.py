@@ -1,8 +1,9 @@
 import os
+import configparser
 from pathlib import Path
 import sys
 from typing import Any, Dict, Optional
-
+import time
 import dotenv
 
 dotenv.load_dotenv()
@@ -14,16 +15,73 @@ from query_chroma.create_queries import RAGQueryBuilder, load_json
 from query_chroma.pdf_reranker import document_level_pdf_rerank
 from query_chroma.query_rerankers import (
     embed_query,
+    get_collections,
     get_client,
+    get_reranker_type_from_model,
     load_embedder,
+    load_reranker_assets,
+    release_reranker_assets,
     rerank_guidelines_chunks,
 )
+
+
+DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.ini")
+
+
+def _load_pipeline_config(config_path: Optional[str] = None) -> Dict[str, Any]:
+    """Load pipeline defaults from INI config."""
+    path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
+    parser = configparser.ConfigParser()
+    parser.read(path)
+
+    section = parser["pipeline"] if "pipeline" in parser else {}
+
+    def _get_str(key: str, fallback: str) -> str:
+        return section.get(key, fallback) if hasattr(section, "get") else fallback
+
+    def _get_int(key: str, fallback: int) -> int:
+        if hasattr(section, "getint"):
+            return section.getint(key, fallback=fallback)
+        return fallback
+
+    def _get_float(key: str, fallback: float) -> float:
+        if hasattr(section, "getfloat"):
+            return section.getfloat(key, fallback=fallback)
+        return fallback
+
+    def _get_bool(key: str, fallback: bool) -> bool:
+        if hasattr(section, "getboolean"):
+            return section.getboolean(key, fallback=fallback)
+        return fallback
+
+    return {
+        "chroma_name": _get_str("chroma_name", "nov25"),
+        "model_id": _get_str("model_id", "Qwen/Qwen3-Embedding-0.6B"),
+        "top_n_pdfs": _get_int("top_n_pdfs", 6),
+        "detail_top_k": _get_int("detail_top_k", 60),
+        "max_evidence_passages": _get_int("max_evidence_passages", 120),
+        "evaluation_max_evidence_passages": _get_int("evaluation_max_evidence_passages", 60),
+        "reranker_device": _get_str("reranker_device", "cuda"),
+        "reranker_model": _get_str("reranker_model", "ncbi/MedCPT-Cross-Encoder"),
+        "min_representation": _get_int("min_representation", 1),
+        "inference_model": _get_str("inference_model", "gpt-5.2"),
+        "service_tier": _get_str("service_tier", "flex"),
+        "print_messages": _get_bool("print_messages", True),
+        "repo_path": _get_str("repo_path", ""),
+        "candidates_per_query": _get_int("candidates_per_query", 6),
+        "categories_per_query": _get_int("categories_per_query", 25),
+        "similarity_threshold": _get_float("similarity_threshold", 0.95),
+        "k_expanded": _get_int("k_expanded", 5),
+        "top_k_global_search": _get_int("top_k_global_search", 50),
+        "top_k_discovery_threshold": _get_int("top_k_discovery_threshold", 20),
+    }
+
 
 def create_all_queries(
     query_builder: RAGQueryBuilder,
     embedder,
-    candidates_per_query: int = 5,
-    categories_per_query: int = 10,
+    candidates_per_query: int = 6,
+    categories_per_query: int = 15,
     similarity_threshold: float = 0.95,
 ) -> Dict[str, Any]:
     """Generate and embed all retrieval queries from a payload-backed query builder."""
@@ -74,47 +132,20 @@ def get_combined_reranked_results(
 ) -> Dict[int, Dict[str, Any]]:
     """Merge and deduplicate reranked evidence collected from query variants."""
     all_results = []
+    cols = get_collections(client)
+    reranker_type = get_reranker_type_from_model(reranker_model)
+    reranker_assets = load_reranker_assets(
+        model_type=reranker_type,
+        model_name=reranker_model,
+        device=reranker_device,
+    )
 
-    if queries_dict["disease_query"]["query"]:
-        print("   Searching with disease query...")
-        disease_results = rerank_guidelines_chunks(
-            query=queries_dict["disease_query"]["query"],
-            query_embedding=queries_dict["disease_query"]["embedding"],
-            client=client,
-            top_k=detail_top_k,
-            pdf_name_filter=top_pdf_ids,
-            reranker_device=reranker_device,
-            reranker_model=reranker_model,
-            print_results=False,
-            min_representation=min_representation,
-        )
-        for _, data in disease_results.items():
-            data["query_type"] = "disease"
-            all_results.append(data)
-
-    if queries_dict["patient_data_query"]["query"]:
-        print("   Searching with patient data query...")
-        patient_results = rerank_guidelines_chunks(
-            query=queries_dict["patient_data_query"]["query"],
-            query_embedding=queries_dict["patient_data_query"]["embedding"],
-            client=client,
-            top_k=detail_top_k,
-            pdf_name_filter=top_pdf_ids,
-            reranker_device=reranker_device,
-            reranker_model=reranker_model,
-            print_results=False,
-            min_representation=min_representation,
-        )
-        for _, data in patient_results.items():
-            data["query_type"] = "patient_data"
-            all_results.append(data)
-
-    for idx, candidate_query_item in enumerate(queries_dict["candidate_queries"]):
-        if candidate_query_item["query"]:
-            print(f"   Searching with candidate query {idx + 1}...")
-            candidate_results = rerank_guidelines_chunks(
-                query=candidate_query_item["query"],
-                query_embedding=candidate_query_item["embedding"],
+    try:
+        if queries_dict["disease_query"]["query"]:
+            print("   Searching with disease query...")
+            disease_results = rerank_guidelines_chunks(
+                query=queries_dict["disease_query"]["query"],
+                query_embedding=queries_dict["disease_query"]["embedding"],
                 client=client,
                 top_k=detail_top_k,
                 pdf_name_filter=top_pdf_ids,
@@ -122,10 +153,53 @@ def get_combined_reranked_results(
                 reranker_model=reranker_model,
                 print_results=False,
                 min_representation=min_representation,
+                collections=cols,
+                reranker_assets=reranker_assets,
             )
-            for _, data in candidate_results.items():
-                data["query_type"] = f"candidate_{idx}"
+            for _, data in disease_results.items():
+                data["query_type"] = "disease"
                 all_results.append(data)
+
+        if queries_dict["patient_data_query"]["query"]:
+            print("   Searching with patient data query...")
+            patient_results = rerank_guidelines_chunks(
+                query=queries_dict["patient_data_query"]["query"],
+                query_embedding=queries_dict["patient_data_query"]["embedding"],
+                client=client,
+                top_k=detail_top_k,
+                pdf_name_filter=top_pdf_ids,
+                reranker_device=reranker_device,
+                reranker_model=reranker_model,
+                print_results=False,
+                min_representation=min_representation,
+                collections=cols,
+                reranker_assets=reranker_assets,
+            )
+            for _, data in patient_results.items():
+                data["query_type"] = "patient_data"
+                all_results.append(data)
+
+        for idx, candidate_query_item in enumerate(queries_dict["candidate_queries"]):
+            if candidate_query_item["query"]:
+                print(f"   Searching with candidate query {idx + 1}...")
+                candidate_results = rerank_guidelines_chunks(
+                    query=candidate_query_item["query"],
+                    query_embedding=candidate_query_item["embedding"],
+                    client=client,
+                    top_k=detail_top_k,
+                    pdf_name_filter=top_pdf_ids,
+                    reranker_device=reranker_device,
+                    reranker_model=reranker_model,
+                    print_results=False,
+                    min_representation=min_representation,
+                    collections=cols,
+                    reranker_assets=reranker_assets,
+                )
+                for _, data in candidate_results.items():
+                    data["query_type"] = f"candidate_{idx}"
+                    all_results.append(data)
+    finally:
+        release_reranker_assets(reranker_assets)
 
     all_results.sort(key=lambda x: x.get("reranker_score", 0), reverse=True)
 
@@ -167,21 +241,44 @@ def get_combined_reranked_results(
 
 def run_drug_substitution_pipeline(
     payload_path: str,
-    chroma_name: str = "nov25",
-    model_id: str = "Qwen/Qwen3-Embedding-0.6B",
-    top_n_pdfs: int = 6,
-    detail_top_k: int = 60,
-    max_evidence_passages: int = 120,
-    evaluation_max_evidence_passages: int = 60,
-    reranker_device: str = "cuda",
-    reranker_model: str = "ncbi/MedCPT-Cross-Encoder",
-    min_representation: int = 1,
-    inference_model: str = "gpt-5.2",
-    service_tier: str = "flex",
-    print_messages: bool = True,
+    chroma_name: Optional[str] = None,
+    model_id: Optional[str] = None,
+    top_n_pdfs: Optional[int] = None,
+    detail_top_k: Optional[int] = None,
+    max_evidence_passages: Optional[int] = None,
+    evaluation_max_evidence_passages: Optional[int] = None,
+    reranker_device: Optional[str] = None,
+    reranker_model: Optional[str] = None,
+    min_representation: Optional[int] = None,
+    inference_model: Optional[str] = None,
+    service_tier: Optional[str] = None,
+    print_messages: Optional[bool] = None,
     repo_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """End-to-end retrieval + LLM ranking pipeline from a JSON payload file."""
+    chroma_name = chroma_name or "nov25"
+    model_id = model_id or "Qwen/Qwen3-Embedding-0.6B"
+    top_n_pdfs = top_n_pdfs if top_n_pdfs is not None else 6
+    detail_top_k = detail_top_k if detail_top_k is not None else 60
+    max_evidence_passages = (
+        max_evidence_passages
+        if max_evidence_passages is not None
+        else 120
+    )
+    evaluation_max_evidence_passages = (
+        evaluation_max_evidence_passages
+        if evaluation_max_evidence_passages is not None
+        else 60
+    )
+    reranker_device = reranker_device or "cuda"
+    reranker_model = reranker_model or "ncbi/MedCPT-Cross-Encoder"
+    min_representation = (
+        min_representation if min_representation is not None else 1
+    )
+    inference_model = inference_model or "gpt-5.2"
+    service_tier = service_tier or "flex"
+    print_messages = print_messages if print_messages is not None else True
+
     resolved_repo_path = repo_path or str(Path(__file__).resolve().parents[2])
     chroma_dir = f"{resolved_repo_path}/data/clinical_embeddings/{chroma_name}/chroma_db"
 
@@ -191,7 +288,15 @@ def run_drug_substitution_pipeline(
     payload = load_json(payload_path)
     query_builder = RAGQueryBuilder(payload)
 
-    queries_dict = create_all_queries(query_builder, embedder, categories_per_query=20)
+    queries_dict = create_all_queries(
+        query_builder,
+        embedder,
+        candidates_per_query=6,
+        categories_per_query=25,
+        similarity_threshold=0.95,
+    )
+
+    start_time = time.time()
 
     pdf_stats = document_level_pdf_rerank(
         query=queries_dict["disease_query"]["query"],
@@ -214,6 +319,8 @@ def run_drug_substitution_pipeline(
         min_representation=min_representation,
     )
 
+    print(f"\nTotal retrieval and reranking time: {time.time() - start_time:.2f} seconds")
+    
     ranking_result = rank_drugs_with_llm(
         original_request=queries_dict["substitution_statement"]["query"],
         patient_information=queries_dict["patient_data_query"]["query"],
@@ -225,6 +332,7 @@ def run_drug_substitution_pipeline(
         service_tier=service_tier,
         print_messages=print_messages,
     )
+    print(f"\nTotal time {time.time() - start_time:.2f} seconds")
 
     return {
         "queries": queries_dict,
@@ -279,7 +387,26 @@ def print_ranking_results(result: Dict[str, Any]):
 
 
 if __name__ == "__main__":
-    default_payload_path ="/home/panchojasen/Projects/Watson-Holmes-Lab/data/output_examples/drug-alternatives-2026-02-10T15-28-28.json"
+    cfg = _load_pipeline_config()
+    default_payload_path = str(
+        Path(__file__).resolve().parents[2]
+        / "data/output_examples/drug-alternatives-2026-02-10T15-28-28.json"
+    )
 
-    pipeline_result = run_drug_substitution_pipeline(payload_path=default_payload_path)
+    pipeline_result = run_drug_substitution_pipeline(
+        payload_path=default_payload_path,
+        chroma_name=cfg["chroma_name"],
+        model_id=cfg["model_id"],
+        top_n_pdfs=cfg["top_n_pdfs"],
+        detail_top_k=cfg["detail_top_k"],
+        max_evidence_passages=cfg["max_evidence_passages"],
+        evaluation_max_evidence_passages=cfg["evaluation_max_evidence_passages"],
+        reranker_device=cfg["reranker_device"],
+        reranker_model=cfg["reranker_model"],
+        min_representation=cfg["min_representation"],
+        inference_model=cfg["inference_model"],
+        service_tier=cfg["service_tier"],
+        print_messages=cfg["print_messages"],
+        repo_path=cfg["repo_path"] or None,
+    )
     print_ranking_results(pipeline_result["ranking_result"])

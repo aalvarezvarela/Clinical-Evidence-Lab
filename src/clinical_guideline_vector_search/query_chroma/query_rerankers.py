@@ -169,6 +169,48 @@ def get_cross_encoder(model_name: Optional[str] = None, device: str = "cpu"):
     ).to(device).eval()
     return tokenizer, model
 
+
+def load_reranker_assets(
+    model_type: str,
+    model_name: Optional[str] = None,
+    device: str = "cpu",
+) -> Dict[str, Any]:
+    """Load reranker assets once for reuse across many reranking calls."""
+    model_type_normalized = model_type.lower()
+
+    if model_type_normalized == "qwen":
+        qwen_model = model_name if model_name else "Qwen/Qwen3-Reranker-0.6B"
+        return {
+            "model_type": "qwen",
+            "model_name": qwen_model,
+            "device": device,
+            "reranker": QwenReranker(device=device, model_name=qwen_model),
+        }
+
+    medcpt_model = model_name if model_name else "ncbi/MedCPT-Cross-Encoder"
+    tokenizer, model = get_cross_encoder(medcpt_model, device)
+    return {
+        "model_type": "crossencoder",
+        "model_name": medcpt_model,
+        "device": device,
+        "tokenizer": tokenizer,
+        "model": model,
+    }
+
+
+def release_reranker_assets(reranker_assets: Optional[Dict[str, Any]]) -> None:
+    """Best-effort release of reranker assets loaded by load_reranker_assets()."""
+    if not reranker_assets:
+        return
+
+    for key in ("tokenizer", "model", "reranker"):
+        if key in reranker_assets:
+            del reranker_assets[key]
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def split_text_into_overlapping_chunks(
     text: str,
     tokenizer,
@@ -316,9 +358,14 @@ def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "
     return torch.tensor(all_scores).numpy()
 
 
-def rerank_with_model(query: str, results: List[Dict[str, Any]], 
-                       device: str = "cpu", 
-                      model_type: str = "qwen", model_name: Optional[str] = None) -> List[Dict[str, Any]]:
+def rerank_with_model(
+    query: str,
+    results: List[Dict[str, Any]],
+    device: str = "cpu",
+    model_type: str = "qwen",
+    model_name: Optional[str] = None,
+    reranker_assets: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     """Rerank results using either QwenReranker or Cross-Encoder."""
     if not results:
         return results
@@ -338,20 +385,32 @@ def rerank_with_model(query: str, results: List[Dict[str, Any]],
     
     print(f"🔹 Reranking {len(documents_to_score)} documents with {model_type.upper()}...")
     
-    # Choose reranking model
-    if model_type.lower() == "qwen":
-        # Use provided model_name or default to Qwen reranker
-        qwen_model = model_name if model_name else "Qwen/Qwen3-Reranker-0.6B"
-        reranker = QwenReranker(device=device, model_name=qwen_model)
-        scores = reranker.score(query, documents_to_score)
-    else:
-        # Use provided model_name or default to MedCPT Cross-Encoder
-        medcpt_model = model_name if model_name else "ncbi/MedCPT-Cross-Encoder"
-        tokenizer, model = get_cross_encoder(medcpt_model, device)
-        scores = ce_rerank(query, documents_to_score, tokenizer, model, device)
-        # Clean up models from memory
-        del tokenizer, model
-        torch.cuda.empty_cache() if torch.cuda.is_available() else None
+    assets_loaded_locally = False
+    if reranker_assets is None:
+        reranker_assets = load_reranker_assets(
+            model_type=model_type,
+            model_name=model_name,
+            device=device,
+        )
+        assets_loaded_locally = True
+
+    try:
+        active_model_type = reranker_assets.get("model_type", model_type).lower()
+
+        if active_model_type == "qwen":
+            reranker = reranker_assets.get("reranker")
+            if reranker is None:
+                raise ValueError("Missing 'reranker' in reranker_assets for qwen model_type.")
+            scores = reranker.score(query, documents_to_score)
+        else:
+            tokenizer = reranker_assets.get("tokenizer")
+            model = reranker_assets.get("model")
+            if tokenizer is None or model is None:
+                raise ValueError("Missing tokenizer/model in reranker_assets for crossencoder model_type.")
+            scores = ce_rerank(query, documents_to_score, tokenizer, model, device)
+    finally:
+        if assets_loaded_locally:
+            release_reranker_assets(reranker_assets)
     
     # Create new results with reranker scores
     reranked_results = []
@@ -511,12 +570,25 @@ def format_ranked_results_with_metadata(
 
     return out
 
-def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: Any, top_k: int, 
-         pdf_name_filter: Optional[Union[str, List[str]]] = None,
-         reranker_device: str = 'cuda',
-         reranker_model: str = 'ncbi/MedCPT-Cross-Encoder', print_results: bool = False,
-         top_k_tables: Optional[int] = None, top_k_chunks: Optional[int] = None,
-         top_k_diagrams: Optional[int] = None, min_representation: int = 2):
+def rerank_guidelines_chunks(
+    query: str,
+    query_embedding: List[float],
+    client: Any,
+    top_k: int,
+    pdf_name_filter: Optional[Union[str, List[str]]] = None,
+    split_sentences: bool = False,
+    reranker_device: str = "cuda",
+    reranker_model: str = "ncbi/MedCPT-Cross-Encoder",
+    print_results: bool = False,
+    top_k_tables: Optional[int] = None,
+    top_k_chunks: Optional[int] = None,
+    top_k_diagrams: Optional[int] = None,
+    min_representation: int = 2,
+    collections: Optional[Dict[str, Any]] = None,
+    reranker_assets: Optional[Dict[str, Any]] = None,
+):
+    # Kept for backward compatibility in callers; sentence splitting is currently disabled.
+    _ = split_sentences
     
     # Set default values for top_k parameters if not provided
     if top_k_chunks is None:
@@ -536,7 +608,7 @@ def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: A
     # Determine reranker type from model name
     reranker_type = get_reranker_type_from_model(reranker_model)
 
-    cols = get_collections(client)
+    cols = collections if collections is not None else get_collections(client)
     q_emb = query_embedding
 
     # For the new requirements: get top 10 chunks and top 10 tables specifically
@@ -600,10 +672,25 @@ def rerank_guidelines_chunks(query: str, query_embedding: List[float], client: A
         additional_items.extend(diagrams_sorted[:diagrams_to_add])
     
     # Combine for final reranking set
-    final_reranking_set = top_k_for_reranking + additional_items
+    # Deduplicate by id to avoid scoring duplicate passages.
+    final_reranking_set = []
+    seen_ids = set()
+    for hit in top_k_for_reranking + additional_items:
+        hit_id = hit.get("id")
+        if hit_id in seen_ids:
+            continue
+        seen_ids.add(hit_id)
+        final_reranking_set.append(hit)
         
     # Rerank using selected model
-    reranked_results = rerank_with_model(query, final_reranking_set, reranker_device, reranker_type, reranker_model)
+    reranked_results = rerank_with_model(
+        query=query,
+        results=final_reranking_set,
+        device=reranker_device,
+        model_type=reranker_type,
+        model_name=reranker_model,
+        reranker_assets=reranker_assets,
+    )
     
     # Take top_k from reranked results for final output
     final_results = reranked_results[:top_k]

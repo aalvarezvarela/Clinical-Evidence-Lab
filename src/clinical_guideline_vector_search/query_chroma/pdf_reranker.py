@@ -25,6 +25,11 @@ from .query_chroma import (
     search_one_section,
 )
 from .query_rerankers import rerank_guidelines_chunks
+from .query_rerankers import (
+    get_reranker_type_from_model,
+    load_reranker_assets,
+    release_reranker_assets,
+)
 
 
 @dataclass
@@ -619,16 +624,22 @@ def clinical_guidelines_context_retrieval(
     """
     
     # Stage 1: Document-level PDF reranking
+    reranker_assets: Optional[Dict[str, Any]] = None
     try:
-        pdf_stats = document_level_pdf_rerank(
-            query=query,
-            query_embedding=query_embedding,
+        # Reuse the same PDFReranker instance to avoid rebuilding collections.
+        pdf_reranker = PDFReranker(
             client=client,
             k_expanded=k_expanded,
             top_k_global_search=top_k_global_search,
             top_k_discovery_threshold=top_k_discovery_threshold,
-            print_output=print_output
         )
+        pdf_stats = pdf_reranker.document_rerank(
+            query=query,
+            query_embedding=query_embedding,
+            print_output=print_output,
+        )
+        if print_output:
+            print_results(pdf_stats, query)
         
         if not pdf_stats:
             if print_output:
@@ -645,6 +656,12 @@ def clinical_guidelines_context_retrieval(
         
         # Stage 2: Detailed search within selected PDFs
         print(f"\n🔍 Starting Stage 2: Detailed search within selected guidelines...")
+        reranker_type = get_reranker_type_from_model(reranker_model)
+        reranker_assets = load_reranker_assets(
+            model_type=reranker_type,
+            model_name=reranker_model,
+            device=reranker_device,
+        )
         detailed_results = rerank_guidelines_chunks(
             query=query,
             query_embedding=query_embedding,
@@ -658,7 +675,9 @@ def clinical_guidelines_context_retrieval(
             top_k_tables=top_k_tables,
             top_k_chunks=top_k_chunks,
             top_k_diagrams=top_k_diagrams,
-            min_representation=min_representation
+            min_representation=min_representation,
+            collections=pdf_reranker.collections,
+            reranker_assets=reranker_assets,
         )
         
         print(f"\n✅ Finished clinical guidelines context retrieval")
@@ -672,6 +691,8 @@ def clinical_guidelines_context_retrieval(
         if print_output:
             print(f"❌ Clinical guidelines context retrieval failed: {e}")
         raise e
+    finally:
+        release_reranker_assets(reranker_assets)
 
 
 def document_level_pdf_rerank(
