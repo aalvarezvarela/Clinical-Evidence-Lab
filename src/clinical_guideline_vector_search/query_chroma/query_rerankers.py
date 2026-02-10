@@ -20,6 +20,21 @@ SECTIONS = ("chunks", "tables", "expanded", "diagrams")
 
 _REF_NUM_RE = re.compile(r"(?<![A-Za-z0-9])(\d{1,4})\.(?!\d)")
 
+
+def _normalize_verbose(verbose: Optional[int], default: int = 1) -> int:
+    if verbose is None:
+        return default
+    try:
+        value = int(verbose)
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(2, value))
+
+
+def _vprint(verbose: int, level: int, *args, **kwargs) -> None:
+    if verbose >= level:
+        print(*args, **kwargs)
+
 def is_bibliography_passage(passage: str) -> bool:
     """
     Returns True if the passage looks like bibliography.
@@ -75,7 +90,7 @@ def get_client(chroma_dir: str) -> Any:
     return chromadb.PersistentClient(path=chroma_dir, settings=Settings(allow_reset=True))
 
 
-def get_collections(client: Any) -> Dict[str, Any]:
+def get_collections(client: Any, verbose: int = 1) -> Dict[str, Any]:
     """Retrieve or create the Chroma collections."""
     collections = {
         "chunks": client.get_or_create_collection(name="guidelines_chunks", metadata={"hnsw:space": "cosine"}),
@@ -87,7 +102,7 @@ def get_collections(client: Any) -> Dict[str, Any]:
     try:
         collections["diagrams"] = client.get_or_create_collection(name="guidelines_diagrams", metadata={"hnsw:space": "cosine"})
     except Exception as e:
-        print(f"⚠️  Warning: Could not load diagrams collection: {e}")
+        _vprint(_normalize_verbose(verbose), 1, f"⚠️  Warning: Could not load diagrams collection: {e}")
         collections["diagrams"] = None
     
     return collections
@@ -158,11 +173,12 @@ def split_into_sentences(text: str) -> List[str]:
     return sentences
 
 
-def get_cross_encoder(model_name: Optional[str] = None, device: str = "cpu"):
+def get_cross_encoder(model_name: Optional[str] = None, device: str = "cpu", verbose: int = 1):
     """Load Cross-Encoder model and tokenizer."""
     if model_name is None:
         model_name = "ncbi/MedCPT-Cross-Encoder"  # Default model
-    print(f"🔹 Loading Cross-Encoder: {model_name} on device: {device}")
+    verbose = _normalize_verbose(verbose)
+    _vprint(verbose, 1, f"🔹 Loading Cross-Encoder: {model_name} on device: {device}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     model = AutoModelForSequenceClassification.from_pretrained(
         model_name, trust_remote_code=True
@@ -174,6 +190,7 @@ def load_reranker_assets(
     model_type: str,
     model_name: Optional[str] = None,
     device: str = "cpu",
+    verbose: int = 1,
 ) -> Dict[str, Any]:
     """Load reranker assets once for reuse across many reranking calls."""
     model_type_normalized = model_type.lower()
@@ -188,7 +205,7 @@ def load_reranker_assets(
         }
 
     medcpt_model = model_name if model_name else "ncbi/MedCPT-Cross-Encoder"
-    tokenizer, model = get_cross_encoder(medcpt_model, device)
+    tokenizer, model = get_cross_encoder(medcpt_model, device, verbose=verbose)
     return {
         "model_type": "crossencoder",
         "model_name": medcpt_model,
@@ -216,6 +233,7 @@ def split_text_into_overlapping_chunks(
     tokenizer,
     max_tokens: int = 512,
     overlap_tokens: int = 64,
+    verbose: int = 1,
 ):
     """
     Split `text` into chunks of exactly `max_tokens` tokens.
@@ -228,6 +246,7 @@ def split_text_into_overlapping_chunks(
       - 1200 tokens -> starts like [0, 448, 688] for 512/64, last chunk covers tokens [688:1200].
       - 700 tokens  -> chunks at [0:512] and [188:700] (first 512 and last 512).
     """
+    verbose = _normalize_verbose(verbose)
     if not text or not text.strip():
         return [text]
 
@@ -286,18 +305,26 @@ def split_text_into_overlapping_chunks(
         return chunks
 
     except Exception as e:
-        print(f"Warning: Error in text chunking: {e}. Using original text.")
+        _vprint(verbose, 1, f"Warning: Error in text chunking: {e}. Using original text.")
         return [text]
 
-def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "cpu"):
+def ce_rerank(
+    query: str,
+    passages: List[str],
+    tokenizer,
+    model,
+    device: str = "cpu",
+    verbose: int = 1,
+):
     """Rerank passages using Cross-Encoder model with chunking for long texts."""
     max_length = getattr(tokenizer, "model_max_length", 512)
     max_length = max_length if max_length < 100_000 else 512
     
+    verbose = _normalize_verbose(verbose)
     # Check if query is too long and truncate if necessary
     query_tokens_raw = tokenizer.encode(query, add_special_tokens=False)
     if len(query_tokens_raw) > 300:
-        print(f"⚠️  Warning: Query is very long ({len(query_tokens_raw)} tokens). Truncating to first 300 tokens.")
+        _vprint(verbose, 1, f"⚠️  Warning: Query is very long ({len(query_tokens_raw)} tokens). Truncating to first 300 tokens.")
         truncated_tokens = query_tokens_raw[:300]
         query = tokenizer.decode(truncated_tokens, skip_special_tokens=True)
     
@@ -307,18 +334,23 @@ def ce_rerank(query: str, passages: List[str], tokenizer, model, device: str = "
     reserved_tokens = query_tokens + 3
     max_passage_tokens = max_length - reserved_tokens
     
-    print(f"🔹 Query tokens: {query_tokens}, Reserved: {reserved_tokens}, Available for passages: {max_passage_tokens}")
+    _vprint(verbose, 2, f"🔹 Query tokens: {query_tokens}, Reserved: {reserved_tokens}, Available for passages: {max_passage_tokens}")
     
     # Ensure we have at least some tokens for the passage
     if max_passage_tokens < 50:
-        print(f"⚠️  Warning: Query is still very long ({query_tokens} tokens). Using minimal passage length.")
+        _vprint(verbose, 1, f"⚠️  Warning: Query is still very long ({query_tokens} tokens). Using minimal passage length.")
         max_passage_tokens = 50
     
     all_scores = []
     
     for passage in passages:
         # Split passage into overlapping chunks if needed
-        chunks = split_text_into_overlapping_chunks(passage, tokenizer, max_tokens=max_passage_tokens)
+        chunks = split_text_into_overlapping_chunks(
+            passage,
+            tokenizer,
+            max_tokens=max_passage_tokens,
+            verbose=verbose,
+        )
         # Now chunks are sized to fit with the actual query
         
         if len(chunks) == 1:
@@ -365,6 +397,7 @@ def rerank_with_model(
     model_type: str = "qwen",
     model_name: Optional[str] = None,
     reranker_assets: Optional[Dict[str, Any]] = None,
+    verbose: int = 1,
 ) -> List[Dict[str, Any]]:
     """Rerank results using either QwenReranker or Cross-Encoder."""
     if not results:
@@ -383,7 +416,8 @@ def rerank_with_model(
         "original_result": result
     } for i, result in enumerate(results)]
     
-    print(f"🔹 Reranking {len(documents_to_score)} documents with {model_type.upper()}...")
+    verbose = _normalize_verbose(verbose)
+    _vprint(verbose, 2, f"🔹 Reranking {len(documents_to_score)} documents with {model_type.upper()}...")
     
     assets_loaded_locally = False
     if reranker_assets is None:
@@ -391,6 +425,7 @@ def rerank_with_model(
             model_type=model_type,
             model_name=model_name,
             device=device,
+            verbose=verbose,
         )
         assets_loaded_locally = True
 
@@ -407,7 +442,7 @@ def rerank_with_model(
             model = reranker_assets.get("model")
             if tokenizer is None or model is None:
                 raise ValueError("Missing tokenizer/model in reranker_assets for crossencoder model_type.")
-            scores = ce_rerank(query, documents_to_score, tokenizer, model, device)
+            scores = ce_rerank(query, documents_to_score, tokenizer, model, device, verbose=verbose)
     finally:
         if assets_loaded_locally:
             release_reranker_assets(reranker_assets)
@@ -430,16 +465,17 @@ def rerank_with_model(
     reranked_results.sort(key=lambda x: x["reranker_score"], reverse=True)
     return reranked_results
 
-def pretty_print(results: list[dict], query: str, show_reranker_score: bool = False) -> None:
-    print("\nQuery:", query)
+def pretty_print(results: list[dict], query: str, show_reranker_score: bool = False, verbose: int = 1) -> None:
+    verbose = _normalize_verbose(verbose)
+    _vprint(verbose, 1, "\nQuery:", query)
     if not results:
-        print("No results.")
+        _vprint(verbose, 1, "No results.")
         return
-    print(f"Top {len(results)} results")
+    _vprint(verbose, 1, f"Top {len(results)} results")
     if show_reranker_score:
         first_model = results[0].get("reranker_model", "Unknown") if results else "Unknown"
-        print(f"Results ranked by {first_model.upper()} reranker score:")
-    print("=" * 80)
+        _vprint(verbose, 1, f"Results ranked by {first_model.upper()} reranker score:")
+    _vprint(verbose, 1, "=" * 80)
     for i, r in enumerate(results, 1):
         meta = r.get("metadata", {})
         pdf_name = meta.get("pdf_name", "unknown")
@@ -467,13 +503,13 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
         if sentence_idx is not None:
             info_parts.append(f"sentence={sentence_idx}")
 
-        print(f"{i}. {' | '.join(info_parts)}")
-        print(f"    {snippet}")
+        _vprint(verbose, 1, f"{i}. {' | '.join(info_parts)}")
+        _vprint(verbose, 1, f"    {snippet}")
         # Add this to print original_table_text if it's a table
         if section == "tables":
             original_table = meta.get("original_table_text", None)
             if original_table:
-                print(f"    ORIGINAL TABLE: {original_table}")
+                _vprint(verbose, 2, f"    ORIGINAL TABLE: {original_table}")
         
         # Add diagram-specific information if it's a diagram
         if section == "diagrams":
@@ -481,12 +517,12 @@ def pretty_print(results: list[dict], query: str, show_reranker_score: bool = Fa
             area = meta.get("area", None)
             coordinates = meta.get("coordinates", None)
             if bbox:
-                print(f"    DIAGRAM BBOX: {bbox}")
+                _vprint(verbose, 2, f"    DIAGRAM BBOX: {bbox}")
             if area:
-                print(f"    DIAGRAM AREA: {area}")
+                _vprint(verbose, 2, f"    DIAGRAM AREA: {area}")
             if coordinates:
-                print(f"    DIAGRAM COORDINATES: {coordinates}")
-        print("-" * 80)
+                _vprint(verbose, 2, f"    DIAGRAM COORDINATES: {coordinates}")
+        _vprint(verbose, 1, "-" * 80)
 
 
 def format_ranked_results_with_metadata(
@@ -586,9 +622,11 @@ def rerank_guidelines_chunks(
     min_representation: int = 2,
     collections: Optional[Dict[str, Any]] = None,
     reranker_assets: Optional[Dict[str, Any]] = None,
+    verbose: int = 1,
 ):
     # Kept for backward compatibility in callers; sentence splitting is currently disabled.
     _ = split_sentences
+    verbose = _normalize_verbose(verbose)
     
     # Set default values for top_k parameters if not provided
     if top_k_chunks is None:
@@ -601,14 +639,14 @@ def rerank_guidelines_chunks(
     
     if pdf_name_filter:
         if isinstance(pdf_name_filter, list):
-            print(f"🔹 PDF Filter: {pdf_name_filter} (filtering for {len(pdf_name_filter)} PDFs)")
+            _vprint(verbose, 2, f"🔹 PDF Filter: {pdf_name_filter} (filtering for {len(pdf_name_filter)} PDFs)")
         else:
-            print(f"🔹 PDF Filter: {pdf_name_filter}")
+            _vprint(verbose, 2, f"🔹 PDF Filter: {pdf_name_filter}")
     
     # Determine reranker type from model name
     reranker_type = get_reranker_type_from_model(reranker_model)
 
-    cols = collections if collections is not None else get_collections(client)
+    cols = collections if collections is not None else get_collections(client, verbose=verbose)
     q_emb = query_embedding
 
     # For the new requirements: get top 10 chunks and top 10 tables specifically
@@ -628,12 +666,12 @@ def rerank_guidelines_chunks(
         try:
             diagrams_res = search_one_section(cols["diagrams"], q_emb, k=top_k_diagrams, pdf_name_filter=pdf_name_filter)
             diagrams_hits = flatten_result("diagrams", diagrams_res)
-            print(f"🔹 Successfully retrieved diagrams: {len(diagrams_hits)} found")
+            _vprint(verbose, 2, f"🔹 Successfully retrieved diagrams: {len(diagrams_hits)} found")
         except Exception as e:
-            print(f"⚠️  Warning: Error querying diagrams collection: {e}")
+            _vprint(verbose, 1, f"⚠️  Warning: Error querying diagrams collection: {e}")
             diagrams_hits = []
     else:
-        print("⚠️  Diagrams collection not available, skipping diagram search")
+        _vprint(verbose, 1, "⚠️  Diagrams collection not available, skipping diagram search")
     
     # Combine all hits
     all_hits = chunks_hits + tables_hits + diagrams_hits
@@ -645,7 +683,7 @@ def rerank_guidelines_chunks(
     all_hits = [h for h in all_hits if check_min_character_length(h.get("document", ""), lenght_thr = 400)]
     all_hits_after_filter = len(all_hits)
     if all_hits_before_filter > all_hits_after_filter:
-        print(f"🔹 Filtered out {all_hits_before_filter - all_hits_after_filter} after filters.")
+        _vprint(verbose, 2, f"🔹 Filtered out {all_hits_before_filter - all_hits_after_filter} after filters.")
 
     # Sort all hits by distance (ascending - lower distance is better)
     all_hits_sorted = sorted(all_hits, key=lambda x: x["distance"])
@@ -690,17 +728,15 @@ def rerank_guidelines_chunks(
         model_type=reranker_type,
         model_name=reranker_model,
         reranker_assets=reranker_assets,
+        verbose=verbose,
     )
     
     # Take top_k from reranked results for final output
     final_results = reranked_results[:top_k]
     
     if print_results:
-        pretty_print(final_results, query, show_reranker_score=True)
+        pretty_print(final_results, query, show_reranker_score=True, verbose=verbose)
     
     formatted_output = format_ranked_results_with_metadata(final_results, key_mode="rank")
     
     return formatted_output
-
-
-    

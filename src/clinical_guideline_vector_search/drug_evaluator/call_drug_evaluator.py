@@ -1,6 +1,6 @@
 import json
 import os
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 import dotenv
 import openai
@@ -11,6 +11,21 @@ from .prompt_drug_evaluator import (
     RERANKER_PROMPT,
     OUTPUT_JSON_SCHEMA_RANKED_SUBSTITUTES
 )
+
+
+def _normalize_verbose(verbose: Optional[int], default: int = 1) -> int:
+    if verbose is None:
+        return default
+    try:
+        value = int(verbose)
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(2, value))
+
+
+def _vprint(verbose: int, level: int, *args, **kwargs) -> None:
+    if verbose >= level:
+        print(*args, **kwargs)
 
 
 def format_evidence_passages(ranked_passages: Dict[int, Dict[str, str]], max_passages: int = 60) -> str:
@@ -96,7 +111,8 @@ def rank_drugs_with_llm(
     inference_model: str = "gpt-5.2",
     temperature: float = 1,
     service_tier: str = "default",
-    print_messages: bool = False
+    print_messages: bool = False,
+    verbose: int = 1,
 ) -> Dict[str, Any]:
     """
     Rank candidate drugs using LLM based on clinical guideline evidence.
@@ -128,6 +144,8 @@ def rank_drugs_with_llm(
         if isinstance(value, str):
             return len([line for line in value.splitlines() if line.strip().startswith("- ")])
         return 0
+    verbose = _normalize_verbose(verbose)
+    should_print_messages = print_messages or verbose >= 2
 
     # Format evidence passages
     evidence_text = format_evidence_passages(ranked_passages, max_evidence_passages)
@@ -147,13 +165,13 @@ def rank_drugs_with_llm(
         evidence_passages=evidence_text
     )
     
-    if print_messages:
-        print("\n" + "="*100)
-        print("MESSAGES SENT TO MODEL")
-        print("="*100)
+    if should_print_messages:
+        _vprint(verbose, 2, "\n" + "="*100)
+        _vprint(verbose, 2, "MESSAGES SENT TO MODEL")
+        _vprint(verbose, 2, "="*100)
         for msg in messages:
-            print(f"\n[{msg['role'].upper()}]")
-            print(msg['content'])
+            _vprint(verbose, 2, f"\n[{msg['role'].upper()}]")
+            _vprint(verbose, 2, msg['content'])
     
     try:
         # Call OpenAI API with structured output
@@ -197,29 +215,30 @@ def rank_drugs_with_llm(
         raise RuntimeError(f"Error calling OpenAI API: {e}")
 
 
-def print_ranking_results(result: Dict[str, Any]):
+def print_ranking_results(result: Dict[str, Any], verbose: int = 1):
     """
     Pretty print the ranking results.
     
     Args:
         result: Result dictionary from rank_drugs_with_llm
     """
-    print("\n" + "="*100)
-    print("DRUG RANKING RESULTS")
-    print("="*100)
+    verbose = _normalize_verbose(verbose)
+    _vprint(verbose, 1, "\n" + "="*100)
+    _vprint(verbose, 1, "DRUG RANKING RESULTS")
+    _vprint(verbose, 1, "="*100)
     
     model_info = result.get("model_info", {})
-    print(f"\nModel: {model_info.get('model', 'unknown')}")
-    print(f"Temperature: {model_info.get('temperature', 'unknown')}")
-    print(f"Evidence passages used: {model_info.get('num_evidence_passages', 0)}")
-    print(f"Accepted candidates: {model_info.get('num_accepted_candidates', 0)}")
-    print(f"Flagged candidates: {model_info.get('num_flagged_candidates', 0)}")
+    _vprint(verbose, 1, f"\nModel: {model_info.get('model', 'unknown')}")
+    _vprint(verbose, 1, f"Temperature: {model_info.get('temperature', 'unknown')}")
+    _vprint(verbose, 1, f"Evidence passages used: {model_info.get('num_evidence_passages', 0)}")
+    _vprint(verbose, 1, f"Accepted candidates: {model_info.get('num_accepted_candidates', 0)}")
+    _vprint(verbose, 1, f"Flagged candidates: {model_info.get('num_flagged_candidates', 0)}")
     
     ranked_alternatives = result.get("ranked_alternatives", [])
     
-    print(f"\n{'='*100}")
-    print(f"RANKED ALTERNATIVES (Best to Worst)")
-    print(f"{'='*100}")
+    _vprint(verbose, 1, f"\n{'='*100}")
+    _vprint(verbose, 1, "RANKED ALTERNATIVES (Best to Worst)")
+    _vprint(verbose, 1, f"{'='*100}")
     
     for rank, alt in enumerate(ranked_alternatives, 1):
         drug_name = alt.get("drug_name", "Unknown")
@@ -229,10 +248,10 @@ def print_ranking_results(result: Dict[str, Any]):
         rationale = alt.get("rationale", "")
         flagged_because = alt.get("flagged_because", None)
         
-        print(f"\n[Rank {rank}] {drug_name}")
-        print(f"  Group: {group}")
+        _vprint(verbose, 1, f"\n[Rank {rank}] {drug_name}")
+        _vprint(verbose, 1, f"  Group: {group}")
         if flagged_because:
-            print(f"  Flagged Because: {flagged_because}")
-        print(f"  Support: {support}")
-        print(f"  Passage IDs Used: {passage_ids}")
-        print(f"  Rationale: {rationale}")
+            _vprint(verbose, 1, f"  Flagged Because: {flagged_because}")
+        _vprint(verbose, 1, f"  Support: {support}")
+        _vprint(verbose, 1, f"  Passage IDs Used: {passage_ids}")
+        _vprint(verbose, 1, f"  Rationale: {rationale}")

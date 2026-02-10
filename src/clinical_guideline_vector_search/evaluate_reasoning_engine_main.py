@@ -28,6 +28,23 @@ from query_chroma.query_rerankers import (
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.ini")
 
 
+def _normalize_verbose(verbose: Optional[int], default: int = 1) -> int:
+    """Clamp verbose to supported levels: 0 (silent), 1 (summary), 2 (debug)."""
+    if verbose is None:
+        return default
+    try:
+        value = int(verbose)
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(2, value))
+
+
+def _vprint(verbose: int, level: int, *args, **kwargs) -> None:
+    """Print only when the configured verbosity reaches the required level."""
+    if verbose >= level:
+        print(*args, **kwargs)
+
+
 def _load_pipeline_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """Load pipeline defaults from INI config."""
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
@@ -66,6 +83,7 @@ def _load_pipeline_config(config_path: Optional[str] = None) -> Dict[str, Any]:
         "min_representation": _get_int("min_representation", 1),
         "inference_model": _get_str("inference_model", "gpt-5.2"),
         "service_tier": _get_str("service_tier", "flex"),
+        "verbose": _get_int("verbose", 1),
         "print_messages": _get_bool("print_messages", True),
         "repo_path": _get_str("repo_path", ""),
         "candidates_per_query": _get_int("candidates_per_query", 6),
@@ -129,20 +147,22 @@ def get_combined_reranked_results(
     reranker_model: str = "ncbi/MedCPT-Cross-Encoder",
     min_representation: int = 1,
     only_positive_scores: bool = True,
+    verbose: int = 1,
 ) -> Dict[int, Dict[str, Any]]:
     """Merge and deduplicate reranked evidence collected from query variants."""
     all_results = []
-    cols = get_collections(client)
+    cols = get_collections(client, verbose=verbose)
     reranker_type = get_reranker_type_from_model(reranker_model)
     reranker_assets = load_reranker_assets(
         model_type=reranker_type,
         model_name=reranker_model,
         device=reranker_device,
+        verbose=verbose,
     )
 
     try:
         if queries_dict["disease_query"]["query"]:
-            print("   Searching with disease query...")
+            _vprint(verbose, 2, "   Searching with disease query...")
             disease_results = rerank_guidelines_chunks(
                 query=queries_dict["disease_query"]["query"],
                 query_embedding=queries_dict["disease_query"]["embedding"],
@@ -155,13 +175,14 @@ def get_combined_reranked_results(
                 min_representation=min_representation,
                 collections=cols,
                 reranker_assets=reranker_assets,
+                verbose=verbose,
             )
             for _, data in disease_results.items():
                 data["query_type"] = "disease"
                 all_results.append(data)
 
         if queries_dict["patient_data_query"]["query"]:
-            print("   Searching with patient data query...")
+            _vprint(verbose, 2, "   Searching with patient data query...")
             patient_results = rerank_guidelines_chunks(
                 query=queries_dict["patient_data_query"]["query"],
                 query_embedding=queries_dict["patient_data_query"]["embedding"],
@@ -174,6 +195,7 @@ def get_combined_reranked_results(
                 min_representation=min_representation,
                 collections=cols,
                 reranker_assets=reranker_assets,
+                verbose=verbose,
             )
             for _, data in patient_results.items():
                 data["query_type"] = "patient_data"
@@ -181,7 +203,7 @@ def get_combined_reranked_results(
 
         for idx, candidate_query_item in enumerate(queries_dict["candidate_queries"]):
             if candidate_query_item["query"]:
-                print(f"   Searching with candidate query {idx + 1}...")
+                _vprint(verbose, 2, f"   Searching with candidate query {idx + 1}...")
                 candidate_results = rerank_guidelines_chunks(
                     query=candidate_query_item["query"],
                     query_embedding=candidate_query_item["embedding"],
@@ -194,6 +216,7 @@ def get_combined_reranked_results(
                     min_representation=min_representation,
                     collections=cols,
                     reranker_assets=reranker_assets,
+                    verbose=verbose,
                 )
                 for _, data in candidate_results.items():
                     data["query_type"] = f"candidate_{idx}"
@@ -231,10 +254,10 @@ def get_combined_reranked_results(
     final_results = sorted(final_results, key=lambda x: x.get("reranker_score", 0), reverse=True)
     ranked_passages = {i: result for i, result in enumerate(final_results)}
 
-    print("\nFinished combined reranking")
-    print(f"   Combined {len(all_results)} results from all queries")
-    print(f"   After deduplication: {len(deduplicated_results)} unique results")
-    print(f"   Final top-{max_evidence_passages}: {len(ranked_passages)} passages")
+    _vprint(verbose, 1, "\nFinished combined reranking")
+    _vprint(verbose, 1, f"   Combined {len(all_results)} results from all queries")
+    _vprint(verbose, 1, f"   After deduplication: {len(deduplicated_results)} unique results")
+    _vprint(verbose, 1, f"   Final top-{max_evidence_passages}: {len(ranked_passages)} passages")
 
     return ranked_passages
 
@@ -253,6 +276,7 @@ def run_drug_substitution_pipeline(
     inference_model: Optional[str] = None,
     service_tier: Optional[str] = None,
     print_messages: Optional[bool] = None,
+    verbose: Optional[int] = None,
     repo_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """End-to-end retrieval + LLM ranking pipeline from a JSON payload file."""
@@ -277,7 +301,11 @@ def run_drug_substitution_pipeline(
     )
     inference_model = inference_model or "gpt-5.2"
     service_tier = service_tier or "flex"
-    print_messages = print_messages if print_messages is not None else True
+    default_verbose = 2 if print_messages else 1
+    if print_messages is None:
+        default_verbose = 1
+    verbose = _normalize_verbose(verbose, default=default_verbose)
+    print_messages = print_messages if print_messages is not None else verbose >= 2
 
     resolved_repo_path = repo_path or str(Path(__file__).resolve().parents[2])
     chroma_dir = f"{resolved_repo_path}/data/clinical_embeddings/{chroma_name}/chroma_db"
@@ -305,6 +333,7 @@ def run_drug_substitution_pipeline(
         k_expanded=5,
         top_k_global_search=50,
         top_k_discovery_threshold=20,
+        verbose=verbose,
     )
     top_pdf_ids = [stat.pdf_id for stat in pdf_stats[:top_n_pdfs]]
 
@@ -317,9 +346,10 @@ def run_drug_substitution_pipeline(
         reranker_device=reranker_device,
         reranker_model=reranker_model,
         min_representation=min_representation,
+        verbose=verbose,
     )
 
-    print(f"\nTotal retrieval and reranking time: {time.time() - start_time:.2f} seconds")
+    _vprint(verbose, 1, f"\nTotal retrieval and reranking time: {time.time() - start_time:.2f} seconds")
     
     ranking_result = rank_drugs_with_llm(
         original_request=queries_dict["substitution_statement"]["query"],
@@ -331,8 +361,9 @@ def run_drug_substitution_pipeline(
         inference_model=inference_model,
         service_tier=service_tier,
         print_messages=print_messages,
+        verbose=verbose,
     )
-    print(f"\nTotal time {time.time() - start_time:.2f} seconds")
+    _vprint(verbose, 1, f"\nTotal time {time.time() - start_time:.2f} seconds")
 
     return {
         "queries": queries_dict,
@@ -344,29 +375,30 @@ def run_drug_substitution_pipeline(
 
 
 
-def print_ranking_results(result: Dict[str, Any]):
+def print_ranking_results(result: Dict[str, Any], verbose: int = 1):
     """
     Pretty print the ranking results.
     
     Args:
         result: Result dictionary from rank_drugs_with_llm
     """
-    print("\n" + "="*100)
-    print("DRUG RANKING RESULTS")
-    print("="*100)
+    verbose = _normalize_verbose(verbose)
+    _vprint(verbose, 1, "\n" + "="*100)
+    _vprint(verbose, 1, "DRUG RANKING RESULTS")
+    _vprint(verbose, 1, "="*100)
     
     model_info = result.get("model_info", {})
-    print(f"\nModel: {model_info.get('model', 'unknown')}")
-    print(f"Temperature: {model_info.get('temperature', 'unknown')}")
-    print(f"Evidence passages used: {model_info.get('num_evidence_passages', 0)}")
-    print(f"Accepted candidates: {model_info.get('num_accepted_candidates', 0)}")
-    print(f"Flagged candidates: {model_info.get('num_flagged_candidates', 0)}")
+    _vprint(verbose, 1, f"\nModel: {model_info.get('model', 'unknown')}")
+    _vprint(verbose, 1, f"Temperature: {model_info.get('temperature', 'unknown')}")
+    _vprint(verbose, 1, f"Evidence passages used: {model_info.get('num_evidence_passages', 0)}")
+    _vprint(verbose, 1, f"Accepted candidates: {model_info.get('num_accepted_candidates', 0)}")
+    _vprint(verbose, 1, f"Flagged candidates: {model_info.get('num_flagged_candidates', 0)}")
     
     ranked_alternatives = result.get("ranked_alternatives", [])
     
-    print(f"\n{'='*100}")
-    print(f"RANKED ALTERNATIVES (Best to Worst)")
-    print(f"{'='*100}")
+    _vprint(verbose, 1, f"\n{'='*100}")
+    _vprint(verbose, 1, "RANKED ALTERNATIVES (Best to Worst)")
+    _vprint(verbose, 1, f"{'='*100}")
     
     for rank, alt in enumerate(ranked_alternatives, 1):
         drug_name = alt.get("drug_name", "Unknown")
@@ -376,13 +408,13 @@ def print_ranking_results(result: Dict[str, Any]):
         rationale = alt.get("rationale", "")
         flagged_because = alt.get("flagged_because", None)
         
-        print(f"\n[Rank {rank}] {drug_name}")
-        print(f"  Group: {group}")
+        _vprint(verbose, 1, f"\n[Rank {rank}] {drug_name}")
+        _vprint(verbose, 1, f"  Group: {group}")
         if flagged_because:
-            print(f"  Flagged Because: {flagged_because}")
-        print(f"  Support: {support}")
-        print(f"  Passage IDs Used: {passage_ids}")
-        print(f"  Rationale: {rationale}")
+            _vprint(verbose, 1, f"  Flagged Because: {flagged_because}")
+        _vprint(verbose, 1, f"  Support: {support}")
+        _vprint(verbose, 1, f"  Passage IDs Used: {passage_ids}")
+        _vprint(verbose, 1, f"  Rationale: {rationale}")
 
 
 
@@ -407,6 +439,7 @@ if __name__ == "__main__":
         inference_model=cfg["inference_model"],
         service_tier=cfg["service_tier"],
         print_messages=cfg["print_messages"],
+        verbose=cfg["verbose"],
         repo_path=cfg["repo_path"] or None,
     )
-    print_ranking_results(pipeline_result["ranking_result"])
+    print_ranking_results(pipeline_result["ranking_result"], verbose=cfg["verbose"])

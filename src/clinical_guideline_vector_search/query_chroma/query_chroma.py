@@ -30,6 +30,21 @@ TO_CUDA = True            # Load model on GPU (True) or CPU (False)
 SECTIONS = ("chunks", "tables", "expanded")
 
 
+def _normalize_verbose(verbose: Optional[int], default: int = 1) -> int:
+    if verbose is None:
+        return default
+    try:
+        value = int(verbose)
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(2, value))
+
+
+def _vprint(verbose: int, level: int, *args, **kwargs) -> None:
+    if verbose >= level:
+        print(*args, **kwargs)
+
+
 def load_embedder(model_id: str, to_cuda: bool = True) -> SentenceTransformer:
     """Load the embedding model."""
     model = SentenceTransformer(model_id, device = 'cuda' if to_cuda else 'cpu')
@@ -97,13 +112,14 @@ def merge_and_topk(all_hits: List[Dict[str, Any]], k: int) -> List[Dict[str, Any
     all_hits_sorted = sorted(all_hits, key=lambda x: x["distance"])
     return all_hits_sorted[:k]
 
-def pretty_print(results: list[dict], query: str) -> None:
-    print("\nQuery:", query)
+def pretty_print(results: list[dict], query: str, verbose: int = 1) -> None:
+    verbose = _normalize_verbose(verbose)
+    _vprint(verbose, 1, "\nQuery:", query)
     if not results:
-        print("No results.")
+        _vprint(verbose, 1, "No results.")
         return
-    print(f"Top {len(results)} results")
-    print("=" * 80)
+    _vprint(verbose, 1, f"Top {len(results)} results")
+    _vprint(verbose, 1, "=" * 80)
     for i, r in enumerate(results, 1):
         meta = r.get("metadata", {})
         pdf_name = meta.get("pdf_name", "unknown")
@@ -117,27 +133,35 @@ def pretty_print(results: list[dict], query: str) -> None:
         # NEW: Print original_table_text for tables
         if section == "tables":
             original_table_text = meta.get("original_table_text", None)
-            print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | distance={distance}")
-            print(f"    Table Text: {snippet}")
-            print(f"    Original Table: {original_table_text}")
+            _vprint(verbose, 1, f"{i}. pdf_name={pdf_name} | section={section} | position={position} | distance={distance}")
+            _vprint(verbose, 1, f"    Table Text: {snippet}")
+            _vprint(verbose, 2, f"    Original Table: {original_table_text}")
         else:
             if sim is not None:
-                print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | similarity={sim:.4f}")
+                _vprint(verbose, 1, f"{i}. pdf_name={pdf_name} | section={section} | position={position} | similarity={sim:.4f}")
             else:
-                print(f"{i}. pdf_name={pdf_name} | section={section} | position={position} | distance={distance}")
-            print(f"    {snippet}")
-        print("-" * 80)
+                _vprint(verbose, 1, f"{i}. pdf_name={pdf_name} | section={section} | position={position} | distance={distance}")
+            _vprint(verbose, 1, f"    {snippet}")
+        _vprint(verbose, 1, "-" * 80)
 
 
 
-def main(query: str = QUERY, section: str = SECTION, top_k: int = TOP_K, pdf_name_filter: Optional[str] = PDF_NAME_FILTER, to_cuda: bool = TO_CUDA):
+def main(
+    query: str = QUERY,
+    section: str = SECTION,
+    top_k: int = TOP_K,
+    pdf_name_filter: Optional[str] = PDF_NAME_FILTER,
+    to_cuda: bool = TO_CUDA,
+    verbose: int = 1,
+):
+    verbose = _normalize_verbose(verbose)
     
-    print(f"🔹 Loading Chroma from: {CHROMA_DIR}")
-    print(f"🔹 Model: {MODEL_ID}")
-    print(f"🔹 Device: {'CUDA' if to_cuda else 'CPU'}")
-    print(f"🔹 Query: '{query}' | Section: {section}")
+    _vprint(verbose, 1, f"🔹 Loading Chroma from: {CHROMA_DIR}")
+    _vprint(verbose, 1, f"🔹 Model: {MODEL_ID}")
+    _vprint(verbose, 1, f"🔹 Device: {'CUDA' if to_cuda else 'CPU'}")
+    _vprint(verbose, 1, f"🔹 Query: '{query}' | Section: {section}")
     if pdf_name_filter:
-        print(f"🔹 PDF Filter: {pdf_name_filter}")
+        _vprint(verbose, 2, f"🔹 PDF Filter: {pdf_name_filter}")
 
     client = get_client(CHROMA_DIR)
     cols = get_collections(client)
@@ -152,11 +176,11 @@ def main(query: str = QUERY, section: str = SECTION, top_k: int = TOP_K, pdf_nam
             res = search_one_section(cols[sec], q_emb, k=top_k, pdf_name_filter=pdf_name_filter)
             hits.extend(flatten_result(sec, res))
         topk = merge_and_topk(hits, top_k)
-        pretty_print(topk, query)
+        pretty_print(topk, query, verbose=verbose)
     else:
         res = search_one_section(cols[section], q_emb, k=top_k, pdf_name_filter=pdf_name_filter)
         hits = flatten_result(section, res)
-        pretty_print(hits, query)
+        pretty_print(hits, query, verbose=verbose)
 
 
 if __name__ == "__main__":
@@ -166,5 +190,13 @@ if __name__ == "__main__":
     top_k = TOP_K
     pdf_name_filter = PDF_NAME_FILTER  # e.g. "Leishmaniasis" or None
     to_cuda = TO_CUDA  # Load model on GPU (True) or CPU (False)
+    verbose = 2
     
-    main(query=query, section=['chunks', 'tables'], top_k=top_k, pdf_name_filter=pdf_name_filter, to_cuda=to_cuda)
+    main(
+        query=query,
+        section=['chunks', 'tables'],
+        top_k=top_k,
+        pdf_name_filter=pdf_name_filter,
+        to_cuda=to_cuda,
+        verbose=verbose,
+    )
