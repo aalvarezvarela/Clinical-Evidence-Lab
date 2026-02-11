@@ -88,7 +88,17 @@ def validate_drug_ranking_response(response_text: str) -> Dict[str, Any]:
         
         # Validate each ranked alternative
         for idx, alt in enumerate(result["ranked_alternatives"]):
-            required_fields = ["drug_name", "group", "support", "passage_ids_used", "rationale"]
+            required_fields = [
+                "drug_name",
+                "group",
+                "support",
+                "line_of_therapy",
+                "line_of_therapy_source",
+                "label_status",
+                "label_status_source",
+                "passage_ids_used",
+                "rationale",
+            ]
             for field in required_fields:
                 if field not in alt:
                     raise ValueError(f"Alternative {idx} missing required field: {field}")
