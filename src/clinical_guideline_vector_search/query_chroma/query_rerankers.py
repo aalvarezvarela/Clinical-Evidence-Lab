@@ -63,7 +63,9 @@ def is_bibliography_passage(passage: str) -> bool:
     prev = nums[0]
     for x in nums[1:]:
         if x == prev + 1:
-            return True
+            print(f"Identified bibliography-like passage due to consecutive reference numbers: '{prev}.' followed by '{x}.'")
+            pass
+            # return True
         prev = x
 
     return False

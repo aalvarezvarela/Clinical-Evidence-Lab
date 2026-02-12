@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from evaluate_reasoning_engine_main import _load_pipeline_config, run_drug_substitution_pipeline
 from src.clinical_guideline_vector_search.pdf_processing.pdf_highlighter import extract_texts_from_pipeline_result, highlight_text_in_pdf_to_bytes
 from src.clinical_guideline_vector_search.pdf_processing.pdf_path_mapping import build_pdf_path_mapping, resolve_pdf_path
-
+from src.utils.streamlit_utils import password_gate
 try:
     from streamlit_pdf_viewer import pdf_viewer
 
@@ -284,6 +284,7 @@ def _run_pipeline(uploaded_file_bytes: bytes, settings: Dict[str, Any]) -> Dict[
         except OSError:
             pass
 
+password_gate(title="Clinical Guideline Engine")
 
 _inject_styles()
 st.title("Clinical Guideline Engine: JSON Upload + PDF Evidence Highlights")
@@ -347,6 +348,7 @@ if run_btn:
             st.session_state.unresolved_pdfs = []
             st.session_state.reference_highlight_cache = {}
             st.success("Pipeline finished.")
+        
         except Exception as exc:
             st.error(f"Pipeline failed: {exc}")
 
