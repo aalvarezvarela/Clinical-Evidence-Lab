@@ -2,7 +2,7 @@ import os
 import configparser
 from pathlib import Path
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 import time
 import dotenv
 
@@ -278,6 +278,7 @@ def run_drug_substitution_pipeline(
     print_messages: Optional[bool] = None,
     verbose: Optional[int] = None,
     repo_path: Optional[str] = None,
+    progress_callback: Optional[Callable[[str, float], None]] = None,
 ) -> Dict[str, Any]:
     """End-to-end retrieval + LLM ranking pipeline from a JSON payload file."""
     chroma_name = chroma_name or "nov25"
@@ -310,9 +311,16 @@ def run_drug_substitution_pipeline(
     resolved_repo_path = repo_path or str(Path(__file__).resolve().parents[2])
     chroma_dir = f"{resolved_repo_path}/data/clinical_embeddings/{chroma_name}/chroma_db"
 
+    def _notify(stage: str, progress: float) -> None:
+        if progress_callback is None:
+            return
+        progress_callback(stage, max(0.0, min(1.0, float(progress))))
+
+    _notify("Connecting to vector database and loading embedder", 0.05)
     client = get_client(chroma_dir)
     embedder = load_embedder(model_id)
 
+    _notify("Parsing payload and building retrieval queries", 0.15)
     payload = load_json(payload_path)
     query_builder = RAGQueryBuilder(payload)
 
@@ -326,6 +334,7 @@ def run_drug_substitution_pipeline(
 
     start_time = time.time()
 
+    _notify("Selecting top clinical guidelines", 0.35)
     pdf_stats = document_level_pdf_rerank(
         query=queries_dict["disease_query"]["query"],
         query_embedding=queries_dict["disease_query"]["embedding"],
@@ -337,6 +346,7 @@ def run_drug_substitution_pipeline(
     )
     top_pdf_ids = [stat.pdf_id for stat in pdf_stats[:top_n_pdfs]]
 
+    _notify("Running detailed passage retrieval and reranking", 0.60)
     ranked_passages = get_combined_reranked_results(
         queries_dict=queries_dict,
         client=client,
@@ -351,6 +361,7 @@ def run_drug_substitution_pipeline(
 
     _vprint(verbose, 1, f"\nTotal retrieval and reranking time: {time.time() - start_time:.2f} seconds")
     
+    _notify("Ranking substitution candidates with LLM", 0.85)
     ranking_result = rank_drugs_with_llm(
         original_request=queries_dict["substitution_statement"]["query"],
         patient_information=queries_dict["patient_data_query"]["query"],
@@ -364,6 +375,7 @@ def run_drug_substitution_pipeline(
         verbose=verbose,
     )
     _vprint(verbose, 1, f"\nTotal time {time.time() - start_time:.2f} seconds")
+    _notify("Pipeline complete", 1.0)
 
     return {
         "queries": queries_dict,

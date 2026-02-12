@@ -62,10 +62,10 @@ def is_bibliography_passage(passage: str) -> bool:
     nums = sorted(set(nums))
     prev = nums[0]
     for x in nums[1:]:
-        if x == prev + 1:
-            print(f"Identified bibliography-like passage due to consecutive reference numbers: '{prev}.' followed by '{x}.'")
-            pass
-            # return True
+        if x == prev + 1 and len(passage) < 1000:
+            # print(f"Identified bibliography-like passage due to consecutive reference numbers: '{prev}.' followed by '{x}.'")
+            # pass
+            return True
         prev = x
 
     return False

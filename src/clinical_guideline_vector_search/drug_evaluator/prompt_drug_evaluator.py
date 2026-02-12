@@ -91,7 +91,11 @@ Each entry must include:
 - label_status_source
 - passage_ids_used: list of guideline passage IDs used (may be empty if no specific passages apply)
 - rationale: a concise clinical justification explaining why this drug ranks where it does, framed in terms of
-  guideline support, appropriateness for the disease and patient context, and relevance to the substitution reason
+  consistency with established clinical guidelines, appropriateness for the disease and patient context, and relevance
+  to the substitution reason.
+  Avoid explicitly referring to "provided passages" or "specific guideline excerpts" in the wording.
+  In the rationale, write as if summarizing general guideline consensus. Do NOT refer to "the provided guideline,"
+  "these passages," "the excerpts," or similar document-specific language.
   In the rationale for each candidate, explicitly reference at least one relevant patient-specific factor when applicable.
   If no patient factor influences the ranking for a candidate, state that explicitly.
 - group: "accepted" | "flagged"
@@ -125,7 +129,7 @@ USER_MESSAGE_TEMPLATE = """
 
 # Your task:
 Rank ALL candidate alternatives (accepted and flagged) from BEST to WORST substitute for the original drug in this scenario,
-using the guideline passages above.
+using the clinical guideline evidence above.
 
 Evidence matching rule:
 - First try to match by drug name.
@@ -209,7 +213,7 @@ OUTPUT_JSON_SCHEMA_RANKED_SUBSTITUTES = {
                         },
                         "rationale": {
                             "type": "string",
-                            "description": "Short explanation grounded only in the provided guideline passages, explicitly tied to the substitution context."
+                            "description": "Short explanation grounded in established clinical guideline consistency and explicitly tied to substitution context and patient factors. Avoid document-specific language about passages or excerpts."
                         }
                     },
                     "required": [

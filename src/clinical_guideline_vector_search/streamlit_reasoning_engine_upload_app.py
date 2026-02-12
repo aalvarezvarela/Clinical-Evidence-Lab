@@ -2,8 +2,9 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -257,7 +258,11 @@ def _build_highlighted_pdfs(
     return highlighted, unresolved
 
 
-def _run_pipeline(uploaded_file_bytes: bytes, settings: Dict[str, Any]) -> Dict[str, Any]:
+def _run_pipeline(
+    uploaded_file_bytes: bytes,
+    settings: Dict[str, Any],
+    progress_callback: Callable[[str, float], None] | None = None,
+) -> Dict[str, Any]:
     with tempfile.NamedTemporaryFile(mode="wb", suffix=".json", delete=False) as tmp:
         tmp.write(uploaded_file_bytes)
         tmp_path = tmp.name
@@ -277,6 +282,7 @@ def _run_pipeline(uploaded_file_bytes: bytes, settings: Dict[str, Any]) -> Dict[
             verbose=0,
             print_messages=False,
             repo_path=REPO_PATH,
+            progress_callback=progress_callback,
         )
     finally:
         try:
@@ -339,8 +345,25 @@ if run_btn:
                 "inference_model": cfg["inference_model"],
                 "service_tier": service_tier,
             }
-            with st.spinner("Running retrieval + reranking + ranking..."):
-                result = _run_pipeline(raw_bytes, settings)
+            start_time = time.time()
+            with st.status("Running clinical guideline pipeline...", expanded=True) as status_box:
+                stage_text = st.empty()
+                progress_bar = st.progress(0)
+
+                def _update_progress(stage: str, progress: float) -> None:
+                    progress_pct = int(max(0, min(100, round(progress * 100))))
+                    stage_text.markdown(f"**Current stage:** {stage}")
+                    progress_bar.progress(progress_pct, text=f"{progress_pct}%")
+
+                _update_progress("Preparing pipeline run", 0.01)
+                result = _run_pipeline(raw_bytes, settings, progress_callback=_update_progress)
+                elapsed = time.time() - start_time
+                _update_progress("Finalizing output", 1.0)
+                status_box.update(
+                    label=f"Pipeline completed in {elapsed:.1f}s",
+                    state="complete",
+                    expanded=False,
+                )
             st.session_state.pipeline_result = result
             st.session_state.payload_summary = _format_payload_summary(payload)
             st.session_state.payload_raw = payload
