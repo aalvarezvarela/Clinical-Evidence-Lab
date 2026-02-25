@@ -1,6 +1,7 @@
 import ast
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -34,6 +35,50 @@ def _normalize_verbose(verbose: Optional[int], default: int = 1) -> int:
 def _vprint(verbose: int, level: int, *args, **kwargs) -> None:
     if verbose >= level:
         print(*args, **kwargs)
+
+
+def _extract_publication_year(metadata: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Best-effort extraction of publication year from result metadata."""
+    if not isinstance(metadata, dict):
+        return None
+
+    candidate_keys = (
+        "year",
+        "publication_year",
+        "pub_year",
+        "published_year",
+        "publication_date",
+        "published_date",
+        "date",
+    )
+
+    for key in candidate_keys:
+        value = metadata.get(key)
+        if value is None:
+            continue
+
+        if isinstance(value, int):
+            if 1900 <= value <= 2100:
+                return value
+            continue
+
+        text = str(value).strip()
+        match = re.search(r"\b(19|20)\d{2}\b", text)
+        if match:
+            return int(match.group(0))
+
+    return None
+
+
+def _apply_recency_boost(score: float, publication_year: Optional[int], current_year: int) -> float:
+    """
+    Apply +20% of absolute score for papers from the last 3 years (including current year).
+    """
+    if publication_year is None:
+        return score
+    if publication_year < current_year - 2 or publication_year > current_year:
+        return score
+    return score + (0.20 * abs(score))
 
 def is_bibliography_passage(passage: str) -> bool:
     """
@@ -451,9 +496,17 @@ def rerank_with_model(
     
     # Create new results with reranker scores
     reranked_results = []
+    current_year = datetime.now().year
     for i, (score, mapping) in enumerate(zip(scores, result_mapping)):
         result_copy = mapping["original_result"].copy()
-        result_copy["reranker_score"] = float(score)  # Ensure it's a Python float
+        raw_score = float(score)  # Ensure it's a Python float
+        publication_year = _extract_publication_year(result_copy.get("metadata"))
+        boosted_score = _apply_recency_boost(raw_score, publication_year, current_year)
+
+        result_copy["reranker_score_raw"] = raw_score
+        result_copy["publication_year"] = publication_year
+        result_copy["recency_boost_applied"] = boosted_score != raw_score
+        result_copy["reranker_score"] = boosted_score
         result_copy["reranker_model"] = model_type
         
         if mapping["is_sentence"]:
