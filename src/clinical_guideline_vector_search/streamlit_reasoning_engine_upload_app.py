@@ -347,6 +347,7 @@ if run_btn:
             }
             start_time = time.time()
             with st.status("Running clinical guideline pipeline...", expanded=True) as status_box:
+                print('Starting Case')
                 stage_text = st.empty()
                 progress_bar = st.progress(0)
 
