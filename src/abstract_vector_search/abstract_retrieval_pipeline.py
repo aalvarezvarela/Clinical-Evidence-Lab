@@ -6,7 +6,8 @@ import dotenv
 
 dotenv.load_dotenv()
 REPO_PATH = os.getenv("REPO_PATH")
-sys.path.append(REPO_PATH)
+if REPO_PATH:
+    sys.path.append(REPO_PATH)
 
 from src.clinical_guideline_vector_search.query_chroma.create_queries import (
     RAGQueryBuilder,
@@ -140,6 +141,7 @@ def create_all_queries(
         patient_minimal=patient_minimal
     )
     summary = query_builder.candidate_decision_summary_sentences()
+    patient_info = query_builder.patient_record(minimal=False)
 
     candidate_queries = []
     for row in candidate_query_rows:
@@ -168,6 +170,7 @@ def create_all_queries(
         "substitution_statement": {
             "query": query_builder.build_disease_query(include_prev=False),
         },
+        "patient_information": patient_info,
     }
 
 
