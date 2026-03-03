@@ -1,4 +1,4 @@
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 import sys
 import os
 import dotenv
@@ -41,16 +41,24 @@ def run_full_abstract_ranking_pipeline(
     inference_model: str,
     service_tier: str,
     print_messages: bool,
+    progress_callback: Optional[Callable[[str, float], None]] = None,
     verbose: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Execute full pipeline: retrieve abstracts and rank drugs with LLM."""
     verbose = normalize_verbose(verbose)
 
+    def _notify(stage: str, progress: float) -> None:
+        if progress_callback is None:
+            return
+        progress_callback(stage, max(0.0, min(1.0, float(progress))))
+
     _vprint(verbose, 1, "\n" + "=" * 100)
     _vprint(verbose, 1, "FULL ABSTRACT RANKING PIPELINE")
     _vprint(verbose, 1, "=" * 100)
 
+    _notify("Loading retrieval components", 0.08)
     _vprint(verbose, 1, "\n[Step 1/2] Retrieving and reranking PubMed abstracts...")
+    _notify("Retrieving and reranking PubMed abstracts", 0.25)
     retrieval_result = retrieve_rerank_select_abstracts(
         payload_path=payload_path,
         abstracts_chroma_dir=abstracts_chroma_dir,
@@ -69,8 +77,10 @@ def run_full_abstract_ranking_pipeline(
     queries_dict = retrieval_result.get("queries", {})
 
     _vprint(verbose, 1, f"✓ Selected {len(selected_abstracts)} abstracts")
+    _notify("Preparing evidence and candidate context", 0.70)
 
     _vprint(verbose, 1, "\n[Step 2/2] Ranking drugs with LLM using abstract evidence...")
+    _notify("Ranking substitution candidates with LLM", 0.85)
     original_request = queries_dict.get("substitution_statement", {}).get("query", "")
     patient_information = queries_dict.get("patient_information", "")
     accepted_candidates = queries_dict.get("drugs_accepted", {}).get("query", "No accepted candidates")
@@ -90,6 +100,7 @@ def run_full_abstract_ranking_pipeline(
     )
 
     _vprint(verbose, 1, f"✓ Ranked {len(ranking_result.get('ranked_alternatives', []))} alternatives")
+    _notify("Pipeline complete", 1.0)
 
     final_result = {
         "ranked_alternatives": ranking_result.get("ranked_alternatives", []),
