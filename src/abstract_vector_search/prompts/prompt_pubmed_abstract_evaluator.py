@@ -1,4 +1,4 @@
-from src.prompts.Prompt import Prompt
+from .Prompt import Prompt
 
 SYSTEM_MESSAGE = """
 You are a clinical medical expert performing a DRUG SUBSTITUTION assessment.

@@ -7,6 +7,10 @@ from difflib import SequenceMatcher
 
 def load_json(path: str | Path) -> dict[str, Any]:
     path = Path(path)
+    if path.is_dir():
+        raise ValueError(
+            f"Expected a JSON file path, but received a directory: {path}"
+        )
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -339,4 +343,3 @@ class RAGQueryBuilder:
             flagged_sentence = "Flagged candidate drugs: None."
 
         return {"accepted": accepted_sentence, "flagged": flagged_sentence}
-

@@ -1,4 +1,7 @@
-from src.prompts.Prompt import Prompt
+try:
+    from prompts.Prompt import Prompt
+except ModuleNotFoundError:
+    from src.prompts.Prompt import Prompt
 
 SYSTEM_MESSAGE = """
 You are a clinical medical expert performing a DRUG SUBSTITUTION assessment.

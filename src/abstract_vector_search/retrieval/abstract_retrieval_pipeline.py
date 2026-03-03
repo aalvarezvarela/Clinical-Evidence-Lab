@@ -282,6 +282,7 @@ def retrieve_rerank_select_abstracts(
     per_query_top_n: int = 2,
     per_query_positive_score_only: bool = True,
     patient_minimal: bool = False,
+    print_counts: bool = False,
     verbose: int = 1,
 ) -> Dict[str, Any]:
     """
@@ -300,6 +301,10 @@ def retrieve_rerank_select_abstracts(
     client = get_client(abstracts_chroma_dir)
     embedder = load_embedder(model_id)
     collection = _get_abstract_collection(client, model_id=model_id)
+    if print_counts:
+        total_docs = collection.count()
+        _vprint(verbose, 1, f"Chroma collection contains {total_docs} documents.")
+    
 
     queries_dict = create_all_queries(
         query_builder=query_builder,

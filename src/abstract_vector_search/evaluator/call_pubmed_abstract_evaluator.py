@@ -7,7 +7,7 @@ import openai
 
 dotenv.load_dotenv()
 
-from .prompt_pubmed_abstract_evaluator import (
+from abstract_vector_search.prompts.prompt_pubmed_abstract_evaluator import (
     OUTPUT_JSON_SCHEMA_RANKED_SUBSTITUTES,
     RERANKER_PROMPT,
 )
