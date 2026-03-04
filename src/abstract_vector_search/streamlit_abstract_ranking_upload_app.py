@@ -234,6 +234,9 @@ def _doi_to_url(doi: Any) -> str | None:
     cleaned = str(doi).strip()
     if not cleaned:
         return None
+    cleaned = cleaned.splitlines()[0].strip()
+    if not cleaned:
+        return None
     cleaned = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"^doi:\s*", "", cleaned, flags=re.IGNORECASE)
     return f"https://doi.org/{cleaned}"
@@ -244,11 +247,16 @@ def _format_rationale_with_clickable_refs(
     selected_abstracts: Dict[Any, Dict[str, Any]],
 ) -> str:
     escaped = html.escape(rationale or "")
-    pattern = re.compile(r"\[([\d,\s]+)\]")
+    pattern = re.compile(r"\[([^\[\]]+)\]")
 
     def _replace(match: re.Match[str]) -> str:
-        raw_ids = match.group(1)
-        ids = [x.strip() for x in raw_ids.split(",") if x.strip()]
+        raw_ids = match.group(1).strip()
+        if re.fullmatch(r"\d+(?:\s*,\s*\d+)*", raw_ids):
+            ids = [x.strip() for x in raw_ids.split(",") if x.strip()]
+        elif re.fullmatch(r"(?i)paper\s+\d+(?:\s*,\s*(?:paper\s+)?\d+)*", raw_ids):
+            ids = re.findall(r"\d+", raw_ids)
+        else:
+            return match.group(0)
         rendered: List[str] = []
         for abstract_id in ids:
             abstract = _resolve_abstract(selected_abstracts, abstract_id) or {}

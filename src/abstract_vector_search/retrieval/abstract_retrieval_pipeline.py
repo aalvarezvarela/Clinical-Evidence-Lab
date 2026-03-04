@@ -39,6 +39,16 @@ def _vprint(verbose: int, level: int, *args, **kwargs) -> None:
         print(*args, **kwargs)
 
 
+def _normalize_doi(doi: Any) -> Optional[str]:
+    if doi is None:
+        return None
+    cleaned = str(doi).strip()
+    if not cleaned:
+        return None
+    # Some records store multiple DOI values separated by newlines.
+    return cleaned.splitlines()[0].strip() or None
+
+
 class AbstractRAGQueryBuilder(RAGQueryBuilder):
     """Abstract retrieval specific query builder."""
 
@@ -232,7 +242,9 @@ def _format_selected_abstract(
 ) -> Dict[str, Any]:
     metadata = selected.get("metadata", {}) or {}
     title = metadata.get("title")
-    doi = metadata.get("doi")
+    doi = _normalize_doi(metadata.get("doi"))
+    normalized_metadata = dict(metadata)
+    normalized_metadata["doi"] = doi
 
     return {
         "text": selected.get("document", ""),
@@ -256,7 +268,7 @@ def _format_selected_abstract(
         "keywords": metadata.get("keywords"),
         "mesh_terms": metadata.get("mesh_terms"),
         "publication_types": metadata.get("publication_types"),
-        "metadata": metadata,
+        "metadata": normalized_metadata,
     }
 
 

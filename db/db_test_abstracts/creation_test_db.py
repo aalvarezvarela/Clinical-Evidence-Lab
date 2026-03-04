@@ -11,14 +11,14 @@ from chromadb.errors import DuplicateIDError
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 INPUT_FOLDER = Path("/media/panchojasen/TOSHIBA EXT1/Watson Holmes/")
-INCLUDE_YEARS  = {2024, 2025}  # set of years to include, empty for all
+INCLUDE_YEARS  = {2021,2022,2023,2024, 2025}  # set of years to include, empty for all
 
 MODEL_COLLECTIONS: Dict[str, str] = {
     "Qwen/Qwen3-Embedding-0.6B": "qwen3_embedding",
     # add more models → collection names here if needed
 }
 
-CHROMA_PATH = "2024_2025_chroma"  # path to the ChromaDB persistent storage
+CHROMA_PATH = "last_5_years_chroma"  # path to the ChromaDB persistent storage
 BATCH_SIZE = 2000
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -121,7 +121,8 @@ collections = {
 
 # ── discover dataset ──
 input_paths = discover_files()
-tqdm.write(f"Found {len(input_paths):,} files to ingest.")
+input_paths = list(reversed(input_paths))
+tqdm.write(f"Found {len(input_paths):,} files to ingest (reversed order).")
 
 # ── main ingest loop ──
 for model_name, collection in collections.items():
@@ -171,6 +172,14 @@ for model_name, collection in collections.items():
                         except DuplicateIDError:
                             tqdm.write(f"⚠️ Skipping duplicate DOI during individual insert: {id_single}")
                             continue
+                        except Exception as e:
+                            tqdm.write(f"❌ Individual insertion failed with unexpected error: {e}")
+                            continue
+                   
+                except Exception as e:
+                    tqdm.write(f"❌ Batch insertion failed with unexpected error: {e}")
+                    continue
+                
                 finally:
                     ids.clear(); embs.clear(); metas.clear()
 

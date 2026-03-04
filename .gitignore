@@ -203,3 +203,4 @@ lab/full_vectorial_database/2013_2025_chroma/*
 watson holmes api
 db/db_test_abstracts/2024_2025_chroma
 output_claims/*.json
+db/db_test_abstracts/last_5_years_chroma

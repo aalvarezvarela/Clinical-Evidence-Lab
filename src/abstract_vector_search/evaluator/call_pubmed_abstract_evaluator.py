@@ -35,6 +35,7 @@ def format_evidence_abstracts(
     """
     Format selected PubMed abstracts for LLM evidence input.
     Includes only title, journal, and abstract text.
+    Passage IDs are represented as bracketed IDs (e.g., [12]).
     """
     lines: List[str] = []
     sorted_abstracts = sorted(selected_abstracts.items())[:max_abstracts]
@@ -53,7 +54,7 @@ def format_evidence_abstracts(
         else:
             date_fragment = None
 
-        lines.append(f"[Paper {abstract_id}]")
+        lines.append(f"[{abstract_id}]")
         lines.append(f"Title: {title}")
         if date_fragment:
             lines.append(f"Journal: {journal} ({date_fragment})")
