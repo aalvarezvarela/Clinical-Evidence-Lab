@@ -7,7 +7,7 @@ from typing import Optional
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.ini"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PAYLOAD_PATH = "data/output_examples/drug-alternatives-2026-02-10T15-28-28.json"
-DEFAULT_ABSTRACTS_CHROMA_DIR = "db/db_test_abstracts/2024_2025_chroma"
+DEFAULT_ABSTRACTS_CHROMA_DIR = "db/db_test_abstracts/last_5_years_chroma"
 
 
 @dataclass(frozen=True)
