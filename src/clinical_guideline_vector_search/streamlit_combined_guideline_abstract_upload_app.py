@@ -6,8 +6,9 @@ import sys
 import tempfile
 import time
 import gc
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -510,6 +511,132 @@ def _render_abstract_results(result: Dict[str, Any], payload_summary: Dict[str, 
     st.markdown("</div>", unsafe_allow_html=True)
 
 
+def _summarize_alternatives(alternatives: List[Dict[str, Any]], max_items: int = 8) -> List[Dict[str, Any]]:
+    summary_items: List[Dict[str, Any]] = []
+    for alt in alternatives[:max_items]:
+        summary_items.append(
+            {
+                "drug_name": alt.get("drug_name", "Unknown"),
+                "group": alt.get("group", "unknown"),
+                "support": alt.get("support", "unknown"),
+                "passage_ids_used": alt.get("passage_ids_used", []) or [],
+                "flagged_because": alt.get("flagged_because"),
+            }
+        )
+    return summary_items
+
+
+def _build_run_summary(
+    payload_summary: Dict[str, Any],
+    run_mode: str,
+    service_tier: str,
+    run_timestamp: Optional[str],
+    elapsed_seconds: Optional[float],
+    clinical_result: Optional[Dict[str, Any]],
+    abstract_result: Optional[Dict[str, Any]],
+    clinical_error: Optional[str],
+    abstract_error: Optional[str],
+) -> Dict[str, Any]:
+    clinical_ranked = ((clinical_result or {}).get("ranking_result") or {}).get("ranked_alternatives", []) or []
+    clinical_passages = (clinical_result or {}).get("ranked_passages", {}) or {}
+
+    abstract_ranked = (abstract_result or {}).get("ranked_alternatives", []) or []
+    abstract_selected = (abstract_result or {}).get("selected_abstracts", {}) or {}
+    abstract_retrieval_info = (abstract_result or {}).get("retrieval_info", {}) or {}
+    abstract_ranking_info = (abstract_result or {}).get("ranking_info", {}) or {}
+
+    return {
+        "run": {
+            "timestamp": run_timestamp,
+            "elapsed_seconds": round(elapsed_seconds, 2) if elapsed_seconds is not None else None,
+            "mode": run_mode,
+            "service_tier": service_tier,
+        },
+        "case": {
+            "drug": payload_summary.get("drug", "Unknown"),
+            "target_condition": payload_summary.get("target_condition", "Unknown"),
+            "patient_age": payload_summary.get("age", "N/A"),
+            "patient_sex": payload_summary.get("sex", "N/A"),
+            "patient_country": payload_summary.get("country", "N/A"),
+        },
+        "clinical_guidelines": {
+            "ran": run_mode in (RUN_MODE_BOTH, RUN_MODE_CLINICAL),
+            "error": clinical_error,
+            "num_ranked_alternatives": len(clinical_ranked),
+            "num_retrieved_passages": len(clinical_passages),
+            "top_alternatives": _summarize_alternatives(clinical_ranked),
+        },
+        "pubmed_abstracts": {
+            "ran": run_mode in (RUN_MODE_BOTH, RUN_MODE_PUBMED),
+            "error": abstract_error,
+            "num_ranked_alternatives": len(abstract_ranked),
+            "num_retrieved_abstracts": len(abstract_selected),
+            "num_retrieval_queries": abstract_retrieval_info.get("num_queries_executed", 0),
+            "num_evidence_abstracts_used": abstract_ranking_info.get("num_evidence_abstracts", 0),
+            "top_alternatives": _summarize_alternatives(abstract_ranked),
+        },
+    }
+
+
+def _summary_to_text(summary: Dict[str, Any]) -> str:
+    run = summary.get("run", {}) or {}
+    case = summary.get("case", {}) or {}
+    clinical = summary.get("clinical_guidelines", {}) or {}
+    pubmed = summary.get("pubmed_abstracts", {}) or {}
+
+    lines = [
+        "GUIDELINE + PUBMED RUN SUMMARY",
+        "==============================",
+        f"Timestamp: {run.get('timestamp') or 'N/A'}",
+        f"Elapsed seconds: {run.get('elapsed_seconds') if run.get('elapsed_seconds') is not None else 'N/A'}",
+        f"Run mode: {run.get('mode', 'N/A')}",
+        f"Service tier: {run.get('service_tier', 'N/A')}",
+        "",
+        "Case",
+        f"- Drug: {case.get('drug', 'Unknown')}",
+        f"- Target condition: {case.get('target_condition', 'Unknown')}",
+        f"- Patient: age={case.get('patient_age', 'N/A')}, sex={case.get('patient_sex', 'N/A')}, country={case.get('patient_country', 'N/A')}",
+        "",
+        "Clinical Guidelines",
+        f"- Ran: {clinical.get('ran', False)}",
+        f"- Error: {clinical.get('error') or 'None'}",
+        f"- Ranked alternatives: {clinical.get('num_ranked_alternatives', 0)}",
+        f"- Retrieved passages: {clinical.get('num_retrieved_passages', 0)}",
+        "",
+        "PubMed Abstracts",
+        f"- Ran: {pubmed.get('ran', False)}",
+        f"- Error: {pubmed.get('error') or 'None'}",
+        f"- Ranked alternatives: {pubmed.get('num_ranked_alternatives', 0)}",
+        f"- Retrieved abstracts: {pubmed.get('num_retrieved_abstracts', 0)}",
+        f"- Retrieval queries: {pubmed.get('num_retrieval_queries', 0)}",
+        f"- Evidence abstracts used: {pubmed.get('num_evidence_abstracts_used', 0)}",
+        "",
+        "Top Clinical Alternatives",
+    ]
+
+    clinical_top = clinical.get("top_alternatives", []) or []
+    if clinical_top:
+        for idx, alt in enumerate(clinical_top, 1):
+            lines.append(
+                f"{idx}. {alt.get('drug_name', 'Unknown')} | group={alt.get('group', 'unknown')} | support={alt.get('support', 'unknown')}"
+            )
+    else:
+        lines.append("None")
+
+    lines.append("")
+    lines.append("Top PubMed Alternatives")
+    pubmed_top = pubmed.get("top_alternatives", []) or []
+    if pubmed_top:
+        for idx, alt in enumerate(pubmed_top, 1):
+            lines.append(
+                f"{idx}. {alt.get('drug_name', 'Unknown')} | group={alt.get('group', 'unknown')} | support={alt.get('support', 'unknown')}"
+            )
+    else:
+        lines.append("None")
+
+    return "\n".join(lines)
+
+
 password_gate(title="Guideline + Abstract Ranking Engine")
 
 _inject_styles()
@@ -533,6 +660,12 @@ if "abstract_error" not in st.session_state:
     st.session_state.abstract_error = None
 if "last_run_mode" not in st.session_state:
     st.session_state.last_run_mode = RUN_MODE_BOTH
+if "last_service_tier" not in st.session_state:
+    st.session_state.last_service_tier = "default"
+if "last_run_timestamp" not in st.session_state:
+    st.session_state.last_run_timestamp = None
+if "last_run_elapsed" not in st.session_state:
+    st.session_state.last_run_elapsed = None
 
 with st.sidebar:
     st.header("Options")
@@ -572,12 +705,26 @@ if run_mode:
 
         if payload is not None:
             st.session_state.last_run_mode = run_mode
+            st.session_state.last_service_tier = service_tier
+            st.session_state.last_run_timestamp = datetime.now().isoformat(timespec="seconds")
+            st.session_state.last_run_elapsed = None
             st.session_state.combined_payload_raw = payload
             st.session_state.combined_payload_summary = _format_payload_summary(payload)
             st.session_state.clinical_result = None
             st.session_state.abstract_result = None
             st.session_state.clinical_error = None
             st.session_state.abstract_error = None
+
+            try:
+                eval_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                print(f"\n{'=' * 60}")
+                print(f"CASE STARTED: {uploaded.name}")
+                print(f"DATE EVALUATED: {eval_date}")
+                print(f"RUN MODE: {run_mode}")
+                print(f"SERVICE TIER: {service_tier}")
+                print(f"{'=' * 60}\n")
+            except Exception as exc:
+                print(f"Error printing case start info: {exc}")
 
             clinical_settings = {
                 "chroma_name": clinical_cfg["chroma_name"],
@@ -667,6 +814,7 @@ if run_mode:
                         _best_effort_release_memory()
 
                 elapsed = time.time() - start
+                st.session_state.last_run_elapsed = elapsed
                 _set_progress("Completed", 1.0)
                 status_box.update(
                     label=f"Combined run finished in {elapsed:.1f}s",
@@ -690,6 +838,54 @@ if st.session_state.combined_payload_raw:
 
 payload_summary = st.session_state.combined_payload_summary or {}
 last_run_mode = st.session_state.last_run_mode
+
+has_run_output = any(
+    [
+        bool(st.session_state.clinical_result),
+        bool(st.session_state.abstract_result),
+        bool(st.session_state.clinical_error),
+        bool(st.session_state.abstract_error),
+    ]
+)
+
+if payload_summary and has_run_output:
+    summary_data = _build_run_summary(
+        payload_summary=payload_summary,
+        run_mode=last_run_mode,
+        service_tier=st.session_state.last_service_tier,
+        run_timestamp=st.session_state.last_run_timestamp,
+        elapsed_seconds=st.session_state.last_run_elapsed,
+        clinical_result=st.session_state.clinical_result,
+        abstract_result=st.session_state.abstract_result,
+        clinical_error=st.session_state.clinical_error,
+        abstract_error=st.session_state.abstract_error,
+    )
+    summary_json = json.dumps(summary_data, indent=2)
+    summary_text = _summary_to_text(summary_data)
+    summary_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    st.markdown('<div class="app-card">', unsafe_allow_html=True)
+    st.subheader("Run Summary")
+    st.caption("Summary is available in-app and can be downloaded as JSON or TXT.")
+    dl_cols = st.columns(2)
+    dl_cols[0].download_button(
+        "Download Summary (JSON)",
+        data=summary_json,
+        file_name=f"pipeline_summary_{summary_stamp}.json",
+        mime="application/json",
+        use_container_width=True,
+    )
+    dl_cols[1].download_button(
+        "Download Summary (TXT)",
+        data=summary_text,
+        file_name=f"pipeline_summary_{summary_stamp}.txt",
+        mime="text/plain",
+        use_container_width=True,
+    )
+    with st.expander("Preview Summary"):
+        st.json(summary_data)
+    st.markdown("</div>", unsafe_allow_html=True)
+
 left, right = st.columns(2, gap="large")
 
 with left:
