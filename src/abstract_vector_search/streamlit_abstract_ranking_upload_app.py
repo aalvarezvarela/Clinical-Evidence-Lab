@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import time
+from datetime import datetime
 from typing import Any, Callable, Dict, List
 
 import streamlit as st
@@ -18,8 +19,6 @@ sys.path.append(REPO_PATH + "/src")
 from src.abstract_vector_search.abstract_ranking_pipeline import run_full_abstract_ranking_pipeline
 from src.abstract_vector_search.full_pipeline.config import load_pipeline_config
 from src.utils.streamlit_utils import password_gate
-
-
 
 
 st.set_page_config(
@@ -307,6 +306,15 @@ if run_btn:
         st.error("Upload a JSON payload first.")
     else:
         try:
+            try:
+                eval_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                print(f"\n{'='*60}")
+                print(f"CASE STARTED: {uploaded.name}")
+                print(f"DATE EVALUATED: {eval_date}")
+                print(f"{'='*60}\n")
+            except Exception as e:
+                print(f"Error printing case start info: {e}")
+            
             raw_bytes = uploaded.getvalue()
             payload = json.loads(raw_bytes.decode("utf-8"))
             settings = {
