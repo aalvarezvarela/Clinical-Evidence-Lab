@@ -75,6 +75,8 @@ def normalize_pdf_text(text: str, remove_images_tag:bool = True) -> str:
         "\u200D": "",    # zero-width joiner
         "\uFEFF": "",    # zero-width no-break space (BOM)
 
+        "\ue19a": "i",    #miscoded i
+
         # --- Hyphens & dashes ---
         "\u00AD": "",    # soft hyphen
         "–": "-",        # en dash
